@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel fbf25bb31): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads
+multimodel (csaki89/llama.cpp multimodel 87b81947e): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -2783,10 +2783,10 @@ index b5491fc4b..de63da1b5 100644
  #if !defined(_WIN32)
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-kfd.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-kfd.cpp
 new file mode 100644
-index 000000000..ee61a397e
+index 000000000..18c37cb6c
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan-kfd.cpp
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,588 @@
 +// dual-buffer fork: the compute power state of an AMD GPU for the Vulkan backend.
 +//
 +// amdgpu switches a GPU to its compute power profile (and keeps GFXOFF off) while a KFD process has a user-mode queue on it:
@@ -2802,7 +2802,9 @@ index 000000000..ee61a397e
 +// not tied to one backend: the first backend creates it and it is kept until the model is gone, i.e. no backend and no device
 +// buffer is left on the device after both have lived at the same time (the weights or a compute buffer, and a backend); a
 +// fitting pass with no_alloc (size 0) buffers is not that. At process exit (also a crash or a kill) the kernel destroys it.
-+// GGML_VK_KFD_COMPUTE_PROFILE=0 turns it off.
++// In a process that also runs the ROCm runtime (a HIP backend next to Vulkan), that runtime acquires the VM of every KFD GPU
++// node, also of a device it does not use: our ACQUIRE_VM then fails with EBUSY, and the queue is created on that VM (the KFD
++// process and its VMs are one per process). GGML_VK_KFD_COMPUTE_PROFILE=0 turns it off.
 +
 +#include "ggml-vulkan-common.h"
 +
@@ -2841,6 +2843,7 @@ index 000000000..ee61a397e
 +    bool                armed     = false; // active, and a backend and a device buffer have lived at the same time (a model)
 +    bool                logged    = false; // the reason for no compute state was logged
 +    bool                vm        = false; // ACQUIRE_VM done (kept for the process lifetime: the KFD process lives with the mm)
++    bool                shared_vm = false; // the VM was acquired by another runtime of the process (EBUSY): the queue uses it
 +    int                 drm_fd    = -1;
 +    uint32_t            gpu_id    = 0;
 +    uint32_t            queue_id  = 0;
@@ -3175,6 +3178,9 @@ index 000000000..ee61a397e
 +        has_pci ? pci.pciDomain : 0, has_pci ? pci.pciBus : 0, has_pci ? pci.pciDevice : 0, has_pci ? pci.pciFunction : 0,
 +        (unsigned) node->prop("drm_render_minor"), (unsigned) node->prop("gfx_target_version"));
 +    st.where = where;
++    if (st.shared_vm) {
++        st.where += ", on the VM another runtime of this process acquired";
++    }
 +
 +    if (g_kfd_fd < 0) {
 +        g_kfd_fd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
@@ -3201,9 +3207,18 @@ index 000000000..ee61a397e
 +        }
 +        kfd_acquire_vm_args a = { (uint32_t) st.drm_fd, st.gpu_id };
 +        if (kfd_ioctl(GGML_KFD_IOC_ACQUIRE_VM, &a) != 0) {
-+            why = std::string("KFD ACQUIRE_VM failed: ") + strerror(errno) +
-+                  (errno == EBUSY ? " (another runtime in this process holds the GPU's KFD VM: it has the compute state already)" : "");
-+            return false;
++            if (errno != EBUSY) {
++                why = std::string("KFD ACQUIRE_VM failed: ") + strerror(errno);
++                return false;
++            }
++            // another runtime of this process (the ROCm runtime of a HIP backend loaded next to Vulkan) acquired the device's VM
++            // with its own render node file: the KFD process is one per process, so the VM is there already and the queue is
++            // created on it. That runtime has no queue on a device it does not use (or support), so the compute state is still ours
++            // to take; our render node file is not needed.
++            close(st.drm_fd);
++            st.drm_fd = -1;
++            st.shared_vm = true;
++            st.where += ", on the VM another runtime of this process acquired";
 +        }
 +        st.vm = true;
 +    }
@@ -9083,10 +9098,10 @@ index 85a8e0f75..4ed90bffe 100644
          assert(i < pos.size());
          assert((pos[i] < 0 && pos[i] == -1) || pos[i] >= 0);
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 485483ba1..c18115fe9 100644
+index d84143c91..2625be766 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -1132,8 +1132,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1142,8 +1142,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
      // set below, before buft_for_tensor() runs
      bool is_lazy = false;
  
@@ -9097,7 +9112,7 @@ index 485483ba1..c18115fe9 100644
  
          auto it = ctx_map.find(key);
          if (it == ctx_map.end()) {
-@@ -1164,6 +1164,15 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1174,6 +1174,15 @@ struct ggml_tensor * llama_model_loader::create_tensor(
          return it->second.get();
      };
  
@@ -9113,7 +9128,7 @@ index 485483ba1..c18115fe9 100644
      auto buft_for_tensor = [&](ggml_tensor * t_meta) -> ggml_backend_buffer_type_t {
          if (!t_meta) {
              if (flags & TENSOR_NOT_REQUIRED) {
-@@ -1299,6 +1308,78 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1309,6 +1318,79 @@ struct ggml_tensor * llama_model_loader::create_tensor(
              n_tensors_moved++;
          }
  
@@ -9164,8 +9179,9 @@ index 485483ba1..c18115fe9 100644
 +        }
 +
 +        // park copies: the other GPU weights (zone 1, the output layer) get a GPU-format copy in the pinned host buffer; parked, the
-+        // CPU computes from it, unparked it is the DMA source of the upload
-+        if (!flex_cpu_buft && park_copies && !(flags & TENSOR_DUPLICATED) && !files.empty() && !use_mmap) {
++        // CPU computes from it, unparked it is the DMA source of the upload. A duplicated weight too (a tied output: the GPU copy of
++        // token_embd): it has its own GPU tensor, and its data comes from the file by its name like the original's
++        if (!flex_cpu_buft && park_copies && !files.empty() && !use_mmap) {
 +            auto * dev_w = ggml_backend_buft_get_device(buft);
 +            if (dev_w && ggml_backend_dev_type(dev_w) != GGML_BACKEND_DEVICE_TYPE_CPU && ggml_backend_dev_type(dev_w) != GGML_BACKEND_DEVICE_TYPE_ACCEL &&
 +                    !ggml_backend_buft_is_host(buft) && strstr(ggml_backend_buft_name(buft), "Split") == nullptr) {
@@ -9192,7 +9208,7 @@ index 485483ba1..c18115fe9 100644
          return buft;
      };
  
-@@ -1378,7 +1459,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1388,7 +1470,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
          return nullptr;
      }
  
@@ -9205,7 +9221,7 @@ index 485483ba1..c18115fe9 100644
  
      // if duplicated, check if the original tensor was allocated in the same buffer type context and avoid creating a new one
      if (flags & TENSOR_DUPLICATED) {
-@@ -1399,6 +1484,28 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1409,6 +1495,28 @@ struct ggml_tensor * llama_model_loader::create_tensor(
          n_created++;
      }
  
@@ -9307,10 +9323,10 @@ index ed59079a4..edd688a6a 100644
      size_t n_tensors_moved = 0;
      std::string first_tensor_moved_name;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 0b063e845..a97a309ba 100644
+index 0b063e845..04ecefe54 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -31,8 +31,10 @@
+@@ -31,10 +31,13 @@
  #include <cstdint>
  #include <cstring>
  #include <cmath>
@@ -9320,8 +9336,11 @@ index 0b063e845..a97a309ba 100644
 +#include <mutex>
  #include <numeric>
  #include <regex>
++#include <set>
  #include <sstream>
-@@ -1224,8 +1226,170 @@ llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op
+ #include <stdexcept>
+ #include <string>
+@@ -1224,8 +1227,170 @@ llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op
      return fallback;
  }
  
@@ -9493,7 +9512,7 @@ index 0b063e845..a97a309ba 100644
      buft_list_t buft_list;
  
      // add ACCEL buffer types
-@@ -1246,7 +1410,11 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
+@@ -1246,7 +1411,11 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
      // generally, this will be done using the first device in the list
      // a better approach would be to handle this on a weight-by-weight basis using the offload_op
      // function of the device to determine if it would benefit from being stored in a host buffer
@@ -9506,7 +9525,7 @@ index 0b063e845..a97a309ba 100644
          for (const auto & dev : devices) {
              ggml_backend_buffer_type_t buft = ggml_backend_dev_host_buffer_type(dev.dev);
              if (buft) {
-@@ -1254,6 +1422,9 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
+@@ -1254,6 +1423,9 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
                  break;
              }
          }
@@ -9516,7 +9535,7 @@ index 0b063e845..a97a309ba 100644
      }
  
      // add extra buffer types
-@@ -1275,6 +1446,10 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
+@@ -1275,6 +1447,10 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
          }
      }
  
@@ -9527,7 +9546,7 @@ index 0b063e845..a97a309ba 100644
      // add the CPU buffer type
      for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
          ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-@@ -1360,6 +1535,28 @@ struct llama_model::impl {
+@@ -1360,6 +1536,28 @@ struct llama_model::impl {
      buft_list_t cpu_buft_list;
      std::map<ggml_backend_dev_t, buft_list_t> gpu_buft_list;
  
@@ -9556,7 +9575,7 @@ index 0b063e845..a97a309ba 100644
      struct layer_dev {
          ggml_backend_dev_t dev;
          buft_list_t * buft_list;
-@@ -1714,8 +1911,181 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1714,8 +1912,188 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      LLAMA_LOG_INFO("%s: loading model tensors, this can take a while... (load_mode = %s)\n",
          __func__, load_mode_name);
  
@@ -9652,6 +9671,13 @@ index 0b063e845..a97a309ba 100644
 +                ram_park += ggml_nbytes(it.second.tensor); // a GPU weight outside the flex band: its pinned park copy
 +            }
 +        }
++        // a tied output (no output weight in the file: the GPU copy of token_embd, a duplicated weight) has a park copy as well
++        if (params.park && n_gpu > (int) hparams.n_layer_all && ml.weights_map.find("output.weight") == ml.weights_map.end()) {
++            const auto it_e = ml.weights_map.find("token_embd.weight");
++            if (it_e != ml.weights_map.end()) {
++                ram_park += ggml_nbytes(it_e->second.tensor);
++            }
++        }
 +
 +        // flex: without room for both RAM copies, drop the host copies (put back from the model file), or the flex band
 +        if (!flex_off && ram_total > 0) {
@@ -9739,7 +9765,7 @@ index 0b063e845..a97a309ba 100644
      for (const auto & dev : devices) {
          buft_list_t buft_list = make_gpu_buft_list(dev.dev, split_mode, tensor_split);
          // add CPU buffer types as a fallback
-@@ -1763,6 +2133,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1763,6 +2141,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
      const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
@@ -9763,7 +9789,7 @@ index 0b063e845..a97a309ba 100644
      auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
          const bool is_swa = il < n_layer_all && hparams.is_swa(il);
          if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
-@@ -1975,10 +2362,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1975,10 +2370,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              (output_s || output_in_s)) {
          throw std::runtime_error("output scales require a separate output weight");
      }
@@ -9799,7 +9825,7 @@ index 0b063e845..a97a309ba 100644
          }
      }
  
-@@ -2088,6 +2499,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2088,6 +2507,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              buf_ptrs.emplace_back(buf.get());
          }
  
@@ -9809,7 +9835,7 @@ index 0b063e845..a97a309ba 100644
          pimpl->ctxs_bufs.emplace_back(std::move(ctx_ptr), std::move(bufs));
  
          ctx_bufs.emplace_back(ctx, std::move(buf_ptrs));
-@@ -2144,6 +2558,614 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2144,6 +2566,638 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      load_tensors_hadamard();
  
@@ -9867,6 +9893,30 @@ index 0b063e845..a97a309ba 100644
 +        if (n_park > 0) {
 +            LLAMA_LOG_INFO("%s: park: %zu GPU weights in %zu groups have a pinned GPU-format copy (%.2f MiB)\n", __func__,
 +                n_park, n_park_groups, n_bytes_park / 1024.0 / 1024.0);
++            // a GPU weight buffer outside the groups stays on the device when parked, and the model cannot move (move_device)
++            std::set<size_t> grouped;
++            for (const auto & [il, fl] : pimpl->flex) {
++                if (fl.buf_idx != SIZE_MAX) {
++                    grouped.insert(fl.buf_idx);
++                }
++                if (fl.buf_idx_exps != SIZE_MAX) {
++                    grouped.insert(fl.buf_idx_exps);
++                }
++            }
++            for (size_t i = 0; i < pimpl->ctxs_bufs.size(); ++i) {
++                if (grouped.count(i)) {
++                    continue;
++                }
++                for (const auto & b : pimpl->ctxs_bufs[i].second) {
++                    ggml_backend_buffer_type_t bt = ggml_backend_buffer_get_type(b.get());
++                    ggml_backend_dev_t dev = ggml_backend_buft_get_device(bt);
++                    if (!ggml_backend_buft_is_host(bt) && dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                        const ggml_tensor * t = ggml_get_first_tensor(pimpl->ctxs_bufs[i].first.get());
++                        LLAMA_LOG_WARN("%s: park: a weight buffer on %s has no park copy (%s, %.2f MiB, e.g. %s): it stays on the device when parked, the model cannot move\n",
++                            __func__, ggml_backend_dev_name(dev), ggml_backend_buft_name(bt), ggml_backend_buffer_get_size(b.get()) / 1048576.0, t ? ggml_get_name(t) : "-");
++                    }
++                }
++            }
 +        }
 +    }
 +
@@ -10424,7 +10474,7 @@ index 0b063e845..a97a309ba 100644
      return true;
  }
  
-@@ -2783,6 +3805,15 @@ void llama_model::print_info() const {
+@@ -2783,6 +3837,15 @@ void llama_model::print_info() const {
  }
  
  ggml_backend_dev_t llama_model::dev_layer(int il) const {
@@ -10440,7 +10490,7 @@ index 0b063e845..a97a309ba 100644
      return pimpl->dev_layer.at(il).dev;
  }
  
-@@ -3525,10 +4556,17 @@ llama_model_params llama_model_default_params() {
+@@ -3525,10 +4588,17 @@ llama_model_params llama_model_default_params() {
          /*.progress_callback           =*/ nullptr,
          /*.progress_callback_user_data =*/ nullptr,
          /*.kv_overrides                =*/ nullptr,

@@ -222,3 +222,41 @@ func TestDualbufPatchSplitsBackendPath(t *testing.T) {
 		}
 	}
 }
+
+// patch003Hunk is the part of patch 003 that changes file (up to the next file)
+func patch003Hunk(t *testing.T, file string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "llama", "compat", "003-dual-buffer.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := string(b)
+	i := strings.Index(p, "+++ b/"+file)
+	if i < 0 {
+		t.Fatalf("patch 003 does not change %s", file)
+	}
+	hunk := p[i:]
+	if j := strings.Index(hunk, "\ndiff --git"); j > 0 {
+		hunk = hunk[:j]
+	}
+	return hunk
+}
+
+// a duplicated weight (a tied output) gets a park copy too: a parked model leaves no weight on the device and can move
+// between GPUs; the Vulkan compute queue goes on the VM the ROCm runtime of the process acquired (decision 129)
+func TestDualbufPatchParkCopiesAndSharedVM(t *testing.T) {
+	loader := patch003Hunk(t, "src/llama-model-loader.cpp")
+	if !strings.Contains(loader, "+        if (!flex_cpu_buft && park_copies && !files.empty() && !use_mmap) {") ||
+		strings.Contains(loader, "+        if (!flex_cpu_buft && park_copies && !(flags & TENSOR_DUPLICATED)") {
+		t.Fatal("patch 003: the park copies leave the duplicated weights out")
+	}
+	if !strings.Contains(patch003Hunk(t, "src/llama-model.cpp"), "has no park copy") {
+		t.Fatal("patch 003: no load warning for a GPU weight outside the park groups")
+	}
+	kfd := patch003Hunk(t, "ggml/src/ggml-vulkan/ggml-vulkan-kfd.cpp")
+	for _, s := range []string{"+            if (errno != EBUSY) {", "+            st.shared_vm = true;", "GGML_VK_KFD_COMPUTE_PROFILE"} {
+		if !strings.Contains(kfd, s) {
+			t.Fatalf("patch 003: the KFD queue does not use the shared VM (%q missing)", s)
+		}
+	}
+}
