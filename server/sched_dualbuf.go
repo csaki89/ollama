@@ -1008,7 +1008,7 @@ func (s *Scheduler) dualbufUnparkFor(ctx context.Context, req *LlmRequest, r *ru
 
 // dualbufDeviceMargin is the device memory an unpark or a move leaves free when the device has no reserve_mib (the
 // llama-server's own VRAM margin).
-const dualbufDeviceMargin = 512 << 20
+const dualbufDeviceMargin uint64 = 512 << 20
 
 // dualbufChangeTimeout bounds an in-process unpark or move: a DMA from the pinned copies runs at GB/s, a move may read the
 // model file; a runner that takes much longer is stuck and is loaded again (not five minutes with the scheduler held).
