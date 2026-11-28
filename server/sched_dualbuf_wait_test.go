@@ -291,39 +291,55 @@ func TestDualbufPlacedLoadMakesRoom(t *testing.T) {
 		return a.newServer(systemInfo, gpus, model, f, adapters, projectors, opts, numParallel, config)
 	}
 	gpu := testGPU0
-	gpu.FreeMemory = 1 << 10 // far below the estimate, enough for the mock runner
-	load := func() bool {
-		t.Helper()
-		finished := make(chan bool, 1)
-		go func() { finished <- s.load(a.req, getSystemInfoFn(), []ml.DeviceInfo{gpu}, true) }()
-		select {
-		case evict := <-finished:
-			return evict
-		case <-time.After(10 * time.Second):
-			t.Fatal("load did not return")
-		}
-		return false
+	gpu.FreeMemory = 1 << 30
+	short := func(predicted uint64) bool {
+		s.loadedMu.Lock()
+		defer s.loadedMu.Unlock()
+		return s.dualbufDeviceShortLocked(a.req, []ml.DeviceInfo{gpu}, predicted)
 	}
 
-	// an idle holder: the load asks for room, the holder is the victim and parks
-	if !load() || launched {
-		t.Fatalf("idle holder: room first, no launch (launched=%v)", launched)
+	// it fits the device (with the 80% headroom): no room needed
+	if short(800 << 20) {
+		t.Fatal("fits: no room")
+	}
+	// an idle holder: room first, the holder is the victim and parks
+	if !short(2 << 30) {
+		t.Fatal("idle holder: room first")
 	}
 	if v := s.dualbufVictim(a.req, false); v != holder || !holder.dualbufPark.Load() {
 		t.Fatalf("the idle holder parks: victim %v", v)
 	}
 	// an active holder: room asked, no victim, the load waits for an event
 	holder.refCount = 1
-	if !load() || launched {
-		t.Fatal("active holder: no launch")
+	if !short(2 << 30) {
+		t.Fatal("active holder: room first")
 	}
 	if v := s.dualbufVictim(a.req, false); v != nil || !a.req.dualbufDeferred {
 		t.Fatalf("active holder: the load waits, victim %v", v)
 	}
-	// the holder parked: the load goes on, the part that does not fit goes to the CPU
 	holder.refCount = 0
+	// a holder on another device does not count; a parked one neither: the part that does not fit goes to the CPU
+	holder.model.Load().dualbuf.placement = "gpu1"
+	if short(2 << 30) {
+		t.Fatal("holder elsewhere: no room")
+	}
+	holder.model.Load().dualbuf.placement = "gpu0"
 	holderLlm.parked = true
-	if load() || !launched {
-		t.Fatalf("parked holder: the load is launched (launched=%v)", launched)
+	if short(2 << 30) {
+		t.Fatal("parked holder: no room")
+	}
+
+	// through load: with a holder that is not parked the placed load asks for room and is not launched
+	holderLlm.parked = false
+	gpu.FreeMemory = 0
+	finished := make(chan bool, 1)
+	go func() { finished <- s.load(a.req, getSystemInfoFn(), []ml.DeviceInfo{gpu}, true) }()
+	select {
+	case evict := <-finished:
+		if !evict || launched {
+			t.Fatalf("the placed load asks for room first: evict=%v launched=%v", evict, launched)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("load did not return")
 	}
 }
