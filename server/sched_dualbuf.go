@@ -952,7 +952,13 @@ func (s *Scheduler) dualbufUnparkFor(ctx context.Context, req *LlmRequest, r *ru
 			}
 		}
 	}
-	if full || (found && need > free) {
+	// the device reserve (reserve_mib, else dualbufDeviceMargin) stays free: the unpark puts back the weights, the K/V and the
+	// compute buffer of before the park, and the llama-server keeps its margin on top (decision 128)
+	reserve := dualbufDeviceMargin
+	if mib, ok := req.model.dualbuf.cfg.GPUReserveMiB(req.model.dualbuf.placement); ok {
+		reserve = uint64(mib) << 20
+	}
+	if full || (found && need+reserve > free) {
 		// room on the device first: the least recently used idle model there (parked in process when it can)
 		if v := s.dualbufVictimExcept(req, r); v != nil {
 			slog.Info("dualbuf: room for an unpark or a move", "model", r.modelPath, "need", format.HumanBytes2(need), "free", format.HumanBytes2(free), "victim", v.modelPath)
@@ -965,7 +971,7 @@ func (s *Scheduler) dualbufUnparkFor(ctx context.Context, req *LlmRequest, r *ru
 		}
 	}
 	r.refMu.Lock()
-	uctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	uctx, cancel := context.WithTimeout(ctx, dualbufChangeTimeout(need, move))
 	var took time.Duration
 	var err error
 	if move {
@@ -998,6 +1004,21 @@ func (s *Scheduler) dualbufUnparkFor(ctx context.Context, req *LlmRequest, r *ru
 		"duration", took.Round(time.Millisecond), "vram", format.HumanBytes2(need))
 	s.dualbufWake(from)
 	return nil, false
+}
+
+// dualbufDeviceMargin is the device memory an unpark or a move leaves free when the device has no reserve_mib (the
+// llama-server's own VRAM margin).
+const dualbufDeviceMargin = 512 << 20
+
+// dualbufChangeTimeout bounds an in-process unpark or move: a DMA from the pinned copies runs at GB/s, a move may read the
+// model file; a runner that takes much longer is stuck and is loaded again (not five minutes with the scheduler held).
+func dualbufChangeTimeout(bytes uint64, move bool) time.Duration {
+	rate := uint64(512 << 20) // bytes per second, far below the DMA
+	base := 30 * time.Second
+	if move {
+		rate, base = 128<<20, time.Minute // from the model file
+	}
+	return base + time.Duration(bytes/rate)*time.Second
 }
 
 // dualbufParkForCPU parks the model's GPU instance for a CPU request (it then runs on the CPU in its process, with its

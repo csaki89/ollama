@@ -172,3 +172,42 @@ func TestDualbufParkForCPURequest(t *testing.T) {
 		t.Fatal("a GPU request unparks")
 	}
 }
+
+// an unpark that fits the free memory only without the device reserve makes room first: the idle model on the device is
+// the victim (decision 128); with the reserve free it unparks at once
+func TestDualbufUnparkKeepsTheReserve(t *testing.T) {
+	s, cfg := moveSched(t)
+	gpu := testGPU0
+	gpu.FreeMemory = 1<<30 + 256<<20 // the parked 1 GiB fits, the 512 MiB reserve on top does not
+	s.getGpuFn = func(context.Context, []ml.FilteredRunnerDiscovery) []ml.DeviceInfo {
+		return []ml.DeviceInfo{gpu, testGPU1}
+	}
+	llama := &moveLlm{canPark: true, parked: true}
+	r := movableRunner(s, cfg, "gpu0", llama)
+	idle := mkRunner(s, cfg, "idle", "gpu0", 0, 0, time.Minute)
+	idle.llama = &moveLlm{}
+	req := requestOn(cfg, "gpu0")
+	if !dualbufNeedsUnpark(r, req) {
+		t.Fatal("a GPU request unparks")
+	}
+	if v, wait := s.dualbufUnparkFor(context.Background(), req, r, false); v != idle || !wait || !llama.parked {
+		t.Fatalf("room first: victim %v wait %v parked %v", v, wait, llama.parked)
+	}
+	gpu.FreeMemory = 2 << 30
+	if v, wait := s.dualbufUnparkFor(context.Background(), requestOn(cfg, "gpu0"), r, false); v != nil || wait || llama.parked {
+		t.Fatalf("room: unparked at once: %v %v %v", v, wait, llama.parked)
+	}
+}
+
+// an in-process change is bounded by its size: a stuck runner is loaded again in seconds, not minutes
+func TestDualbufChangeTimeout(t *testing.T) {
+	if d := dualbufChangeTimeout(9<<30, false); d < 30*time.Second || d > time.Minute {
+		t.Fatalf("unpark of 9 GiB: %v", d)
+	}
+	if d := dualbufChangeTimeout(0, true); d != time.Minute {
+		t.Fatalf("move: %v", d)
+	}
+	if dualbufChangeTimeout(20<<30, true) <= dualbufChangeTimeout(20<<30, false) {
+		t.Fatal("a move may read the model file: more time")
+	}
+}
