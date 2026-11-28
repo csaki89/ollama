@@ -645,6 +645,12 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 			// we predict it won't fit, evict before spawning.
 			// dual-buffer fork: a placed load (config) does not run it: the dualbuf decided the room (dualbufRoom), and the
 			// part that does not fit the device goes to the CPU (a split model), which this estimate does not know
+			// dual-buffer fork: a placed load makes room on its device the dualbuf way instead (dualbufDeviceShortLocked): only
+			// while a model that is not parked holds the device, so after a park the load goes on (split onto the CPU)
+			if requireFull && dualbufPlaced(req) && s.dualbufDeviceShortLocked(req, loadGpus, predictedForLoad) {
+				s.loadedMu.Unlock()
+				return true
+			}
 			if requireFull && !dualbufPlaced(req) && !explicitPartialGPUOffload(launchOpts, f) && len(s.loaded) > 0 && len(loadGpus) > 0 {
 				freeMemory, gpuFreeMemory, systemLimited := availableMemoryForPlacement(systemInfo, loadGpus, launchOpts)
 				// Use 80% of free memory as threshold to leave headroom.

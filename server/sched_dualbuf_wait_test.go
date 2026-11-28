@@ -267,3 +267,63 @@ func TestDualbufLoadSkipsStockPreflight(t *testing.T) {
 		t.Fatal("placed: a dualbuf placement only")
 	}
 }
+
+// a placed load that does not fit its device makes room there the dualbuf way when another model that is not parked
+// holds the device: idle, it is parked (or demoted); active, the load waits; parked (or on another device), the load
+// goes on (decision 127)
+func TestDualbufPlacedLoadMakesRoom(t *testing.T) {
+	ctx, done := context.WithTimeout(t.Context(), 20*time.Second)
+	defer done()
+	s := InitScheduler(ctx)
+	s.dualbuf = dualbufTestScheduler(t, sprintf(schedTestConfig, "true")).dualbuf
+	s.dualbuf.NoteDevices([]ml.DeviceInfo{testGPU0, testGPU1})
+	cfg := s.dualbuf.Config()
+	holder := mkRunner(s, cfg, "holder", "gpu0", 1, 0, time.Minute)
+	holderLlm := &moveLlm{canPark: true}
+	holder.llama = holderLlm
+
+	a := newScenarioRequest(t, ctx, "ollama-model-1", 10, &api.Duration{Duration: time.Minute}, nil)
+	a.req.model.ShortName = "small:latest"
+	a.req.model.dualbuf = &dualbufLoad{cfg: cfg, eff: cfg.Resolve("small:latest", nil, nil, nil, nil), placement: "gpu0", tiers: []string{"gpu0", "cpu"}}
+	launched := false
+	s.newServerFn = func(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, model string, f *gguf.Model, adapters []string, projectors []string, opts api.Options, numParallel int, config llm.LlamaServerConfig) (llm.LlamaServer, error) {
+		launched = true
+		return a.newServer(systemInfo, gpus, model, f, adapters, projectors, opts, numParallel, config)
+	}
+	gpu := testGPU0
+	gpu.FreeMemory = 1 << 10 // far below the estimate, enough for the mock runner
+	load := func() bool {
+		t.Helper()
+		finished := make(chan bool, 1)
+		go func() { finished <- s.load(a.req, getSystemInfoFn(), []ml.DeviceInfo{gpu}, true) }()
+		select {
+		case evict := <-finished:
+			return evict
+		case <-time.After(10 * time.Second):
+			t.Fatal("load did not return")
+		}
+		return false
+	}
+
+	// an idle holder: the load asks for room, the holder is the victim and parks
+	if !load() || launched {
+		t.Fatalf("idle holder: room first, no launch (launched=%v)", launched)
+	}
+	if v := s.dualbufVictim(a.req, false); v != holder || !holder.dualbufPark.Load() {
+		t.Fatalf("the idle holder parks: victim %v", v)
+	}
+	// an active holder: room asked, no victim, the load waits for an event
+	holder.refCount = 1
+	if !load() || launched {
+		t.Fatal("active holder: no launch")
+	}
+	if v := s.dualbufVictim(a.req, false); v != nil || !a.req.dualbufDeferred {
+		t.Fatalf("active holder: the load waits, victim %v", v)
+	}
+	// the holder parked: the load goes on, the part that does not fit goes to the CPU
+	holder.refCount = 0
+	holderLlm.parked = true
+	if load() || !launched {
+		t.Fatalf("parked holder: the load is launched (launched=%v)", launched)
+	}
+}

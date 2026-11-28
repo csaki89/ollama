@@ -226,6 +226,36 @@ func dualbufPlaced(req *LlmRequest) bool {
 	return req != nil && req.model != nil && req.model.dualbuf != nil && req.model.dualbuf.placement != ""
 }
 
+// dualbufDeviceShortLocked: the placed load does not fit the free memory of its device (with the stock 80% headroom)
+// and another model that is not parked is placed there: the scheduler then makes room the dualbuf way (dualbufVictim:
+// an idle one is demoted or parked, else the load waits for an event). Without such a model the load goes on: what does
+// not fit the device goes to the CPU. Called by load with loadedMu held.
+func (s *Scheduler) dualbufDeviceShortLocked(req *LlmRequest, gpus []ml.DeviceInfo, predicted uint64) bool {
+	db := req.model.dualbuf
+	if db == nil || db.placement == "" || db.placement == multimodel.DeviceCPU || len(gpus) == 0 {
+		return false
+	}
+	var free uint64
+	for _, g := range gpus {
+		free += g.FreeMemory
+	}
+	if predicted <= free*80/100 {
+		return false
+	}
+	key := schedulerModelKey(req.model)
+	for _, r := range s.loaded {
+		if r.modelKey == key || runnerParked(r) {
+			continue
+		}
+		if lm := r.model.Load(); lm != nil && lm.dualbuf != nil && lm.dualbuf.placement == db.placement {
+			slog.Info("dualbuf: the placed load does not fit its device, making room", "model", dualbufModelName(req.model), "device", db.placement,
+				"predicted", format.HumanBytes2(predicted), "free", format.HumanBytes2(free), "holder", r.modelPath)
+			return true
+		}
+	}
+	return false
+}
+
 // dualbufPlacementGPUs picks the device the request was placed on from the discovered devices.
 func (s *Scheduler) dualbufPlacementGPUs(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, predicted uint64) ([]ml.DeviceInfo, api.Options) {
 	db := req.model.dualbuf
