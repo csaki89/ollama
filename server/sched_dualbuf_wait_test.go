@@ -251,7 +251,8 @@ func TestDualbufLoadSkipsStockPreflight(t *testing.T) {
 		return a.newServer(systemInfo, gpus, model, f, adapters, projectors, opts, numParallel, config)
 	}
 	gpu := testGPU0
-	gpu.FreeMemory = 1 // far below any estimate
+	// far below the stock estimate (a real model file and its context), enough for the mock runner (10 bytes)
+	gpu.FreeMemory = 1 << 10
 	finished := make(chan bool, 1)
 	go func() { finished <- s.load(a.req, getSystemInfoFn(), []ml.DeviceInfo{gpu}, true) }()
 	select {
