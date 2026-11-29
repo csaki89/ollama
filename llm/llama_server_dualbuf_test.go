@@ -260,3 +260,25 @@ func TestDualbufPatchParkCopiesAndSharedVM(t *testing.T) {
 		}
 	}
 }
+
+// with the zones the unpark brings back the park groups and the K/V of the device layers first, and the flex layers by the
+// zone rule within the measured budget, not the layout before the park (decision 130)
+func TestDualbufPatchUnparkWithinBudget(t *testing.T) {
+	ctx := patch003Hunk(t, "src/llama-context.cpp")
+	for _, s := range []string{
+		"+        by_budget = zones_kv_init > 0 && !model.flex_order().empty();",
+		"+        ok = model.park_move(true, &w_bytes, park_from_file, !by_budget);",
+		"+        const int n_back = zones_put_back();",
+		"flex steps back %d of %d",
+	} {
+		if !strings.Contains(ctx, s) {
+			t.Fatalf("patch 003: the unpark does not follow the budget (%q missing)", s)
+		}
+	}
+	if !strings.Contains(patch003Hunk(t, "src/llama-model.cpp"), "+            if (!flex_back && !fl.park_only) {") {
+		t.Fatal("patch 003: park_move brings the flex layers back on an unpark by the budget")
+	}
+	if !strings.Contains(patch003Hunk(t, "src/llama-kv-cache.cpp"), "!(stay_host && stay_host(layers[ikv].il))") {
+		t.Fatal("patch 003: the K/V of a flex layer still off goes back to the device")
+	}
+}

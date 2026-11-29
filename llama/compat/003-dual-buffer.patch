@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel 87b81947e): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY)
+multimodel (csaki89/llama.cpp multimodel 217fbd832): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -6698,7 +6698,7 @@ index 3877b69e2..31b855df4 100644
      // State / sessions
      //
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea20062a6..7f84efde1 100644
+index ea20062a6..fd0bb0ccb 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -9,14 +9,24 @@
@@ -6885,7 +6885,7 @@ index ea20062a6..7f84efde1 100644
      }
  
      // init backends
-@@ -784,10 +923,592 @@ void llama_context::sched_new(size_t max_nodes, bool parallel) {
+@@ -784,10 +923,593 @@ void llama_context::sched_new(size_t max_nodes, bool parallel) {
      sched.reset(ggml_backend_sched_new(
              backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, parallel, cparams.op_offload));
  
@@ -7442,7 +7442,8 @@ index ea20062a6..7f84efde1 100644
 +            }
 +        }
 +    }
-+    if (!model.flex_move(il, to_gpu, flex_test_file, part)) {
++    // (the unpark of a move to another device: the GPU weights from the model file, the host copies are for the old one)
++    if (!model.flex_move(il, to_gpu, flex_test_file || (to_gpu && park_from_file), part)) {
 +        return false;
 +    }
 +    if (sched) {
@@ -7478,7 +7479,7 @@ index ea20062a6..7f84efde1 100644
  void llama_context::sched_reserve() {
      if (!sched_need_reserve) {
          return;
-@@ -942,6 +1663,8 @@ void llama_context::sched_reserve() {
+@@ -942,6 +1664,8 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -7487,7 +7488,7 @@ index ea20062a6..7f84efde1 100644
  }
  
  void llama_context::synchronize() {
-@@ -2003,6 +2726,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2003,6 +2727,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
          return encode(batch_inp);
      }
  
@@ -7503,7 +7504,7 @@ index ea20062a6..7f84efde1 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -2089,6 +2821,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2089,6 +2822,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      }
      embd_seq.clear();
  
@@ -7540,7 +7541,7 @@ index ea20062a6..7f84efde1 100644
      if (t_compute_start_us == 0) {
          t_compute_start_us = ggml_time_us();
      }
-@@ -2097,8 +2859,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2097,8 +2860,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -7549,7 +7550,7 @@ index ea20062a6..7f84efde1 100644
      bool did_optimize = false;
  
      // handle any pending shifts/copies
-@@ -4273,6 +5033,8 @@ llama_context_params llama_context_default_params() {
+@@ -4273,6 +5034,8 @@ llama_context_params llama_context_default_params() {
          /*.type_k                      =*/ GGML_TYPE_F16,
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
@@ -7558,7 +7559,7 @@ index ea20062a6..7f84efde1 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
-@@ -4758,6 +5520,314 @@ bool llama_memory_can_shift(llama_memory_t mem) {
+@@ -4758,6 +5521,332 @@ bool llama_memory_can_shift(llama_memory_t mem) {
      return mem->get_can_shift();
  }
  
@@ -7669,6 +7670,7 @@ index ea20062a6..7f84efde1 100644
 +    const int64_t t0 = ggml_time_us();
 +    size_t w_bytes = 0;
 +    bool ok = true;
++    bool by_budget = false; // unpark: the flex layers come back with the zone rule
 +    int64_t t1 = 0, t2 = 0;
 +    if (to_park) {
 +        // weights: every group switches to its host storage (park copy, or the CPU twin of a flex layer) and its device buffer is freed
@@ -7685,12 +7687,16 @@ index ea20062a6..7f84efde1 100644
 +        parked = true;
 +        park_demote_tried = false;
 +    } else {
-+        // weights back from the pinned copies (DMA), the flex layers to their placement before the park (after a move to
-+        // another device: from the model file)
-+        ok = model.park_move(true, &w_bytes, park_from_file);
++        // weights back from the pinned copies (DMA; after a move to another device: from the model file). With the zones only
++        // the park groups (zone 1, the output) and the K/V of the layers on the device come back here; the flex layers stay off
++        // and the zone rule brings them back below, as far as the measured free memory minus the margin allows (as at the load).
++        // Without the zones the flex layers go back to their placement before the park.
++        by_budget = zones_kv_init > 0 && !model.flex_order().empty();
++        ok = model.park_move(true, &w_bytes, park_from_file, !by_budget);
 +        t1 = ggml_time_us();
++        auto stay_host = [&](uint32_t il) { return model.flex_whole((int) il) && !model.flex_on_gpu((int) il); };
 +        for (auto * kv : kvs) {
-+            ok = kv->park_kv(false) && ok;
++            ok = kv->park_kv(false, by_budget ? std::function<bool(uint32_t)>(stay_host) : nullptr) && ok;
 +        }
 +        t2 = ggml_time_us();
 +        kv_bytes = 0;
@@ -7706,17 +7712,30 @@ index ea20062a6..7f84efde1 100644
 +    gf_res_prev_active = nullptr;
 +    zones_kv_gen = 0;
 +    const int64_t t3 = ggml_time_us();
++    std::string flex_back;
 +    if (!to_park && zones_kv_init > 0) {
-+        // the zones are measured again: the budget follows the free device memory now
++        // the zones are measured again: the budget follows the free device memory now (the compute buffer of the new
++        // scheduler is in it); the flex steps come back while their cost fits the budget, the rest stays on the CPU
 +        zones_clamp(true, true);
-+        zones_put_back();
++        int n_off = 0;
++        for (const auto & [il, exps] : model.flex_order()) {
++            n_off += (exps ? model.flex_exps_off(il) : !model.flex_on_gpu(il)) ? 1 : 0;
++        }
++        const int64_t h0 = zones_headroom;
++        const int n_back = zones_put_back();
++        if (by_budget) {
++            char buf[256];
++            snprintf(buf, sizeof(buf), ", flex steps back %d of %d (%.0f MiB) in %.1f ms, budget %.0f MiB left", n_back, n_off,
++                (h0 - zones_headroom) / 1048576.0, (ggml_time_us() - t3) / 1000.0, zones_headroom / 1048576.0);
++            flex_back = buf;
++        }
 +    }
 +    size_t drv1 = 0, sys1 = 0;
 +    measure(drv1, sys1);
-+    LLAMA_LOG_INFO("%s: %s%s: weights %.2f MiB in %.1f ms (%.2f GB/s), K/V %.2f MiB in %.1f ms, scheduler %.1f ms; device free: driver %.0f -> %.0f MiB, sysfs %s -> %s MiB\n",
++    LLAMA_LOG_INFO("%s: %s%s: weights %.2f MiB in %.1f ms (%.2f GB/s), K/V %.2f MiB in %.1f ms, scheduler %.1f ms%s; device free: driver %.0f -> %.0f MiB, sysfs %s -> %s MiB\n",
 +        __func__, to_park ? "parked" : "unparked", ok ? "" : " (with errors)",
 +        w_bytes / 1048576.0, (t1 - t0) / 1000.0, t1 > t0 ? w_bytes / 1e3 / (double) (t1 - t0) : 0.0,
-+        kv_bytes / 1048576.0, (t2 - t1) / 1000.0, (t3 - t2) / 1000.0, drv0 / 1048576.0, drv1 / 1048576.0,
++        kv_bytes / 1048576.0, (t2 - t1) / 1000.0, (t3 - t2) / 1000.0, flex_back.c_str(), drv0 / 1048576.0, drv1 / 1048576.0,
 +        sys0 ? std::to_string(sys0 >> 20).c_str() : "-", sys1 ? std::to_string(sys1 >> 20).c_str() : "-");
 +    zones_log_state(to_park ? "parked" : "unparked");
 +    return ok;
@@ -7983,7 +8002,7 @@ index 39c5619df..9679bf588 100644
      // true until then, because the first output_reserve() runs before any graph is reserved
      bool graph_has_logits = true;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a1ec67e26..df74a0cd8 100644
+index a1ec67e26..33bfaaa10 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -109,6 +109,9 @@ llama_kv_cache::llama_kv_cache(
@@ -8932,7 +8951,7 @@ index a1ec67e26..df74a0cd8 100644
 +    return true;
 +}
 +
-+bool llama_kv_cache::park_kv(bool to_host) {
++bool llama_kv_cache::park_kv(bool to_host, const std::function<bool(uint32_t il)> & stay_host) {
 +    if (layers.empty()) {
 +        return true;
 +    }
@@ -8961,7 +8980,7 @@ index a1ec67e26..df74a0cd8 100644
 +            park_bufts[ikv]      = buft;
 +            relayout_target[ikv] = host;
 +            n_moved++;
-+        } else if (ikv < park_bufts.size() && park_bufts[ikv]) {
++        } else if (ikv < park_bufts.size() && park_bufts[ikv] && !(stay_host && stay_host(layers[ikv].il))) {
 +            relayout_target[ikv] = park_bufts[ikv];
 +            n_moved++;
 +        }
@@ -8987,7 +9006,7 @@ index a1ec67e26..df74a0cd8 100644
 +    return true;
 +}
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 5aafbebb3..14b47dd9a 100644
+index 5aafbebb3..0c141c27d 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -5,6 +5,8 @@
@@ -8999,7 +9018,7 @@ index 5aafbebb3..14b47dd9a 100644
  #include <unordered_map>
  #include <vector>
  
-@@ -258,7 +260,67 @@ public:
+@@ -258,7 +260,69 @@ public:
      // note: used by n-gram input embeddings
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
  
@@ -9010,7 +9029,9 @@ index 5aafbebb3..14b47dd9a 100644
 +
 +    // llama_park: the K/V of every layer on a device to the device host buffer (to_host), or back to the buffer type it had there
 +    // (growable sections again where possible); a full relayout at the current size, the used rows are copied
-+    bool park_kv(bool to_host);
++    // stay_host (back only): the model layers whose K/V stays in the host buffer (flex layers still off: their K/V comes back
++    // with the layer, in its flex move)
++    bool park_kv(bool to_host, const std::function<bool(uint32_t il)> & stay_host = nullptr);
 +
 +    // llama_move_device: parked, the K/V goes back to the new device instead of the old one (and the flex layers' K/V moves
 +    // there); false if a layer is still on the old device
@@ -9323,7 +9344,7 @@ index ed59079a4..edd688a6a 100644
      size_t n_tensors_moved = 0;
      std::string first_tensor_moved_name;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 0b063e845..04ecefe54 100644
+index 0b063e845..4ae16d3a0 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -31,10 +31,13 @@
@@ -9835,7 +9856,7 @@ index 0b063e845..04ecefe54 100644
          pimpl->ctxs_bufs.emplace_back(std::move(ctx_ptr), std::move(bufs));
  
          ctx_bufs.emplace_back(ctx, std::move(buf_ptrs));
-@@ -2144,6 +2566,638 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2144,6 +2566,641 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      load_tensors_hadamard();
  
@@ -10047,7 +10068,7 @@ index 0b063e845..04ecefe54 100644
 +    return false;
 +}
 +
-+bool llama_model::park_move(bool to_gpu, size_t * bytes, bool from_file) const {
++bool llama_model::park_move(bool to_gpu, size_t * bytes, bool from_file, bool flex_back) const {
 +    // park: every group (flex layers and park copies) off the device, the placement before it is kept; unpark: back to it
 +    // (the park copies are host buffers: the upload is a DMA from pinned memory)
 +    size_t moved = 0;
@@ -10072,6 +10093,9 @@ index 0b063e845..04ecefe54 100644
 +                ok = flex_move_part(il, false, false, false) && ok;
 +            }
 +        } else {
++            if (!flex_back && !fl.park_only) {
++                continue; // a flex step: the zone rule brings it back with the measured budget
++            }
 +            const auto it = pimpl->park_prev.find(il);
 +            const bool rest = it == pimpl->park_prev.end() || it->second.first;
 +            const bool exps = it == pimpl->park_prev.end() || it->second.second;
@@ -10474,7 +10498,7 @@ index 0b063e845..04ecefe54 100644
      return true;
  }
  
-@@ -2783,6 +3837,15 @@ void llama_model::print_info() const {
+@@ -2783,6 +3840,15 @@ void llama_model::print_info() const {
  }
  
  ggml_backend_dev_t llama_model::dev_layer(int il) const {
@@ -10490,7 +10514,7 @@ index 0b063e845..04ecefe54 100644
      return pimpl->dev_layer.at(il).dev;
  }
  
-@@ -3525,10 +4588,17 @@ llama_model_params llama_model_default_params() {
+@@ -3525,10 +4591,17 @@ llama_model_params llama_model_default_params() {
          /*.progress_callback           =*/ nullptr,
          /*.progress_callback_user_data =*/ nullptr,
          /*.kv_overrides                =*/ nullptr,
@@ -10509,7 +10533,7 @@ index 0b063e845..04ecefe54 100644
          /*.load_mtp                    =*/ false,
      };
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 9c0a51f3d..7313cab4a 100644
+index 9c0a51f3d..07f6f13e9 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
 @@ -763,6 +763,9 @@ struct llama_rope_params {
@@ -10532,7 +10556,7 @@ index 9c0a51f3d..7313cab4a 100644
      // for keeping track of associated LoRA adapters
      std::unordered_set<llama_adapter_lora *> loras;
  
-@@ -969,6 +975,39 @@ struct llama_model {
+@@ -969,6 +975,41 @@ struct llama_model {
      const float * tensor_split() const;
  
      uint32_t n_gpu_layers() const;
@@ -10558,7 +10582,9 @@ index 9c0a51f3d..7313cab4a 100644
 +    // the placement before is kept) or back to it; bytes: the weights moved
 +    bool park_available() const;
 +    // from_file (to_gpu only): the GPU weights are read from the model file, not uploaded from the host copies
-+    bool park_move(bool to_gpu, size_t * bytes = nullptr, bool from_file = false) const;
++    // flex_back (to_gpu only): the flex layers too go back to their placement before the park; false: only the park groups
++    // (zone 1, the output), the flex layers stay off for the zone rule to bring back within the budget
++    bool park_move(bool to_gpu, size_t * bytes = nullptr, bool from_file = false, bool flex_back = true) const;
 +    // llama_move_device: the parked model's GPU part goes to another device of the process: the groups' GPU buffer type and
 +    // the layers' device change, the host copies made for the old device (dual-buffer copies of the CPU layers, park copies,
 +    // zone 2 host copies) move to the new device's host buffer; false (nothing changed) if a weight is not in a parked group
@@ -10572,7 +10598,7 @@ index 9c0a51f3d..7313cab4a 100644
      llama_split_mode split_mode() const;
      bool no_alloc() const;
  
-@@ -1014,6 +1053,8 @@ struct llama_model {
+@@ -1014,6 +1055,8 @@ struct llama_model {
      virtual std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const = 0;
  
  protected:
