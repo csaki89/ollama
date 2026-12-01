@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel 217fbd832): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room)
+multimodel (csaki89/llama.cpp multimodel b85447b34): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -617,7 +617,7 @@ index 90a06b97b..b3ff00c65 100644
      } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32) {
          if (can_be_transposed) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9c467ce95..89af7376a 100644
+index 9c467ce95..4228116dc 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -88,6 +88,7 @@
@@ -628,7 +628,33 @@ index 9c467ce95..89af7376a 100644
  #include <cstdarg>
  #include <cstdio>
  #include <cstdlib>
-@@ -765,6 +766,105 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -248,6 +249,11 @@ static int ggml_cuda_parse_id(const char * devName) {
+ }
+ #endif // defined(GGML_USE_HIP)
+ 
++#if defined(GGML_USE_VMM) || defined(GGML_USE_HIP)
++struct ggml_cuda_vmm_runtime;
++static const ggml_cuda_vmm_runtime & ggml_cuda_vmm_runtime_get(int physical); // logs the VMM path of the device once (below)
++#endif
++
+ static ggml_cuda_device_info ggml_cuda_init() {
+     ggml_cuda_device_info info = {};
+ 
+@@ -410,6 +416,13 @@ static ggml_cuda_device_info ggml_cuda_init() {
+         info.default_tensor_split[id] /= total_vram;
+     }
+ 
++#if defined(GGML_USE_HIP)
++    // the growable buffer (VMM) support of the runtime and the path it takes, at startup ("VMM:" above is the NO_VMM build flag)
++    for (int id = 0; id < info.physical_device_count; ++id) {
++        (void) ggml_cuda_vmm_runtime_get(id);
++    }
++#endif
++
+     // configure logging to stdout
+     // CUBLAS_CHECK(cublasLoggerConfigure(1, 1, 0, nullptr));
+ 
+@@ -765,6 +778,105 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
  }
  
  
@@ -734,7 +760,7 @@ index 9c467ce95..89af7376a 100644
  // cuda buffer
  
  struct ggml_backend_cuda_buffer_context {
-@@ -777,7 +877,7 @@ struct ggml_backend_cuda_buffer_context {
+@@ -777,7 +889,7 @@ struct ggml_backend_cuda_buffer_context {
          name(GGML_CUDA_NAME + std::to_string(device)) {
      }
  
@@ -743,7 +769,7 @@ index 9c467ce95..89af7376a 100644
          CUDA_CHECK(cudaFree(dev_ptr));
      }
  };
-@@ -811,7 +911,7 @@ static enum ggml_status ggml_backend_cuda_buffer_init_tensor(ggml_backend_buffer
+@@ -811,7 +923,7 @@ static enum ggml_status ggml_backend_cuda_buffer_init_tensor(ggml_backend_buffer
  
          if (padded_size > original_size) {
              ggml_cuda_set_device(ctx->device);
@@ -752,7 +778,7 @@ index 9c467ce95..89af7376a 100644
              CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
          }
      }
-@@ -822,7 +922,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
+@@ -822,7 +934,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -761,7 +787,7 @@ index 9c467ce95..89af7376a 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -830,7 +930,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
+@@ -830,7 +942,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -770,7 +796,7 @@ index 9c467ce95..89af7376a 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -838,7 +938,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
+@@ -838,7 +950,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -779,7 +805,7 @@ index 9c467ce95..89af7376a 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -847,7 +947,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -847,7 +959,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -788,7 +814,7 @@ index 9c467ce95..89af7376a 100644
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
-@@ -857,7 +957,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -857,7 +969,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -797,7 +823,7 @@ index 9c467ce95..89af7376a 100644
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
-@@ -871,7 +971,7 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
+@@ -871,7 +983,7 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
          if (sizes[i] == 0) {
              continue;
          }
@@ -806,7 +832,7 @@ index 9c467ce95..89af7376a 100644
              (char *) tensors[i]->data + offsets[i],
              data[i],
              sizes[i],
-@@ -896,7 +996,7 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
+@@ -896,7 +1008,7 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
          if (sizes[i] == 0) {
              continue;
          }
@@ -815,7 +841,7 @@ index 9c467ce95..89af7376a 100644
              data[i],
              (const char *) tensors[i]->data + offsets[i],
              sizes[i],
-@@ -916,12 +1016,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
+@@ -916,12 +1028,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
          const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
          const int dst_physical = ggml_cuda_get_physical_device(dst_ctx->device);
          if (src_physical == dst_physical) {
@@ -830,7 +856,7 @@ index 9c467ce95..89af7376a 100644
  #endif
          }
          CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
-@@ -966,12 +1066,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
+@@ -966,12 +1078,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
          const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
          const int dst_physical = ggml_cuda_get_physical_device(dst_ctx_i->device);
          if (src_physical == dst_physical) {
@@ -845,7 +871,7 @@ index 9c467ce95..89af7376a 100644
  #endif
          }
      }
-@@ -984,7 +1084,7 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
+@@ -984,7 +1096,7 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -854,7 +880,7 @@ index 9c467ce95..89af7376a 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -1040,6 +1140,648 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
+@@ -1040,6 +1152,904 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
      return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
  }
  
@@ -867,8 +893,18 @@ index 9c467ce95..89af7376a 100644
 +// HIP has the VMM functions in the runtime, CUDA needs the driver API (GGML_USE_VMM)
 +#if defined(GGML_USE_VMM) || defined(GGML_USE_HIP)
 +#define GGML_CUDA_GROWABLE_BUFFER
++#include <cctype>
 +#include <chrono>
++#include <set>
 +#include <thread>
++#if defined(GGML_USE_HIP) && defined(__linux__)
++#include <dirent.h>
++#include <elf.h>
++#include <fcntl.h>
++#include <link.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++#endif
 +#if defined(GGML_USE_HIP)
 +#define GGML_CUDA_VMM_OK(x) ((x) == hipSuccess)
 +#ifndef CU_MEM_ALLOC_GRANULARITY_MINIMUM
@@ -914,6 +950,224 @@ index 9c467ce95..89af7376a 100644
 +    return mode;
 +}
 +
++// The VMM path of a device, chosen at runtime from the HIP runtime version (the library loaded, not the headers built with):
++//   rocm7:  HIP before 7.14 (ROCm 7.2 and earlier, the path measured on 7.2): ROCr maps with its own GEM_VA ioctl (no wait),
++//           a reservation per chunk, the KFD barrier after mapping (unchanged)
++//   rocm10: HIP 7.14 and later (TheRock 7.14, ROCm 10.x = HIP 7.15-7.17): libhsakmt maps (hsaKmtMemoryVaMap) and waits for a
++//           GEM_VA timeline point; one reservation per arena (a chunk reservation next to another one lands elsewhere on 10.2),
++//           the arena base aligned by hand (hipMemAddressReserve ignores the alignment), the same KFD barrier
++// That timeline wait never returns on an amdgpu DRM interface before 3.64, which ignores the timeline fields
++// (ROCm/rocm-systems#9820): hipMemSetAccess hangs. The fix (#9821, not in ROCm 10.2) checks the DRM version with
++// drmGetVersion, the only use of it in ROCr, so a fixed libhsa-runtime64 imports it. Without the fix such a device gets no
++// growable buffer (a WARN), it would hang.
++static constexpr int GGML_CUDA_HIP_VMM_TIMELINE = 71400000; // HIP_VERSION of 7.14
++
++struct ggml_cuda_vmm_runtime {
++    bool   supported   = false; // the device attribute (VirtualMemoryManagementSupported)
++    int    hip_version = 0;     // hipRuntimeGetVersion (major*10^7 + minor*10^5 + patch)
++    bool   rocm10      = false; // the rocm10 path
++    size_t gran_min    = 0;
++    size_t gran_rec    = 0;
++    int    drm_major   = -1;    // amdgpu DRM interface of the device, -1: unknown
++    int    drm_minor   = -1;
++    int    gate        = -1;    // the ROCr checks the DRM version before its timeline wait: 1 yes, 0 no, -1 unknown
++    bool   hang        = false; // hipMemSetAccess would not return: no growable buffer
++    std::string why;            // why there is no growable buffer (empty: there is one)
++};
++
++#if defined(GGML_USE_HIP) && defined(__linux__)
++// struct drm_version of the kernel uapi (drm.h); only the version numbers are read
++struct ggml_cuda_drm_version {
++    int    major;
++    int    minor;
++    int    patchlevel;
++    size_t name_len;
++    char * name;
++    size_t date_len;
++    char * date;
++    size_t desc_len;
++    char * desc;
++};
++#define GGML_CUDA_DRM_IOCTL_VERSION _IOWR('d', 0x00, struct ggml_cuda_drm_version)
++
++// the DRM interface version of the render node of a PCI device; a hidden render node through a descriptor of it the runtime
++// has open; false if unknown
++static bool ggml_cuda_drm_version_of(const std::string & pci, int & major, int & minor) {
++    std::string node;
++    if (DIR * d = opendir(("/sys/bus/pci/devices/" + pci + "/drm").c_str())) {
++        while (const dirent * e = readdir(d)) {
++            if (strncmp(e->d_name, "renderD", 7) == 0) {
++                node = e->d_name;
++                break;
++            }
++        }
++        closedir(d);
++    }
++    if (node.empty()) {
++        return false;
++    }
++    auto query = [&](int fd) {
++        ggml_cuda_drm_version v = {};
++        if (ioctl(fd, GGML_CUDA_DRM_IOCTL_VERSION, &v) != 0) {
++            return false;
++        }
++        major = v.major;
++        minor = v.minor;
++        return true;
++    };
++    const std::string path = "/dev/dri/" + node;
++    const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
++    if (fd >= 0) {
++        const bool ok = query(fd);
++        close(fd);
++        return ok;
++    }
++    bool ok = false;
++    if (DIR * d = opendir("/proc/self/fd")) {
++        while (const dirent * e = readdir(d)) {
++            char link[256];
++            const ssize_t n = readlink(("/proc/self/fd/" + std::string(e->d_name)).c_str(), link, sizeof(link) - 1);
++            if (n > 0 && path == std::string(link, n) && query(atoi(e->d_name))) {
++                ok = true;
++                break;
++            }
++        }
++        closedir(d);
++    }
++    return ok;
++}
++
++// 1 if the loaded libhsa-runtime64 imports drmGetVersion (the fix of ROCm/rocm-systems#9821), 0 if not, -1 if unknown
++static int ggml_cuda_rocr_timeline_gate() {
++    std::string path;
++    dl_iterate_phdr([](dl_phdr_info * info, size_t, void * data) -> int {
++        if (info->dlpi_name && strstr(info->dlpi_name, "libhsa-runtime64")) {
++            *(std::string *) data = info->dlpi_name;
++            return 1;
++        }
++        return 0;
++    }, &path);
++    FILE * f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
++    if (!f) {
++        return -1;
++    }
++    auto read_at = [&](void * dst, size_t size, uint64_t off) {
++        return fseek(f, (long) off, SEEK_SET) == 0 && fread(dst, 1, size, f) == size;
++    };
++    int res = -1;
++    Elf64_Ehdr eh;
++    if (read_at(&eh, sizeof(eh), 0) && memcmp(eh.e_ident, ELFMAG, SELFMAG) == 0 && eh.e_ident[EI_CLASS] == ELFCLASS64 &&
++        eh.e_shentsize == sizeof(Elf64_Shdr)) {
++        std::vector<Elf64_Shdr> sh(eh.e_shnum);
++        if (read_at(sh.data(), sh.size()*sizeof(Elf64_Shdr), eh.e_shoff)) {
++            for (const Elf64_Shdr & s : sh) {
++                if (s.sh_type != SHT_DYNSYM || s.sh_link >= sh.size() || s.sh_entsize != sizeof(Elf64_Sym)) {
++                    continue;
++                }
++                std::vector<Elf64_Sym> syms(s.sh_size / sizeof(Elf64_Sym));
++                std::vector<char> str(sh[s.sh_link].sh_size + 1, 0);
++                if (!read_at(syms.data(), syms.size()*sizeof(Elf64_Sym), s.sh_offset) ||
++                    !read_at(str.data(), str.size() - 1, sh[s.sh_link].sh_offset)) {
++                    break;
++                }
++                res = 0;
++                for (const Elf64_Sym & y : syms) {
++                    if (y.st_name < str.size() - 1 && strcmp(str.data() + y.st_name, "drmGetVersion") == 0) {
++                        res = y.st_shndx == SHN_UNDEF ? 1 : -1; // defined in it (a static libdrm): unknown
++                        break;
++                    }
++                }
++                break;
++            }
++        }
++    }
++    fclose(f);
++    return res;
++}
++#endif // defined(GGML_USE_HIP) && defined(__linux__)
++
++static ggml_cuda_vmm_runtime ggml_cuda_vmm_runtime_probe(int physical) {
++    ggml_cuda_vmm_runtime rt;
++    int prev = 0;
++    (void) cudaGetDevice(&prev);
++    (void) cudaSetDevice(physical); // HIP answers the granularity for the current device
++    CUdevice cu_dev;
++    int vmm = 0;
++    rt.supported = GGML_CUDA_VMM_OK(cuDeviceGet(&cu_dev, physical)) &&
++        GGML_CUDA_VMM_OK(cuDeviceGetAttribute(&vmm, CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, cu_dev)) && vmm;
++    if (rt.supported) {
++        CUmemAllocationProp prop = {};
++        prop.type          = CU_MEM_ALLOCATION_TYPE_PINNED;
++        prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
++        prop.location.id   = physical;
++        if (!GGML_CUDA_VMM_OK(cuMemGetAllocationGranularity(&rt.gran_rec, &prop, CU_MEM_ALLOC_GRANULARITY_RECOMMENDED)) ||
++            !GGML_CUDA_VMM_OK(cuMemGetAllocationGranularity(&rt.gran_min, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM))) {
++            rt.why = "the allocation granularity query failed";
++        }
++    } else {
++        rt.why = "the runtime reports no virtual memory management on the device";
++    }
++#if defined(GGML_USE_HIP)
++    (void) hipRuntimeGetVersion(&rt.hip_version);
++    rt.rocm10 = rt.hip_version >= GGML_CUDA_HIP_VMM_TIMELINE;
++#if defined(__linux__)
++    if (rt.rocm10 && rt.supported) {
++        char pci[32] = {};
++        if (cudaDeviceGetPCIBusId(pci, sizeof(pci), physical) == cudaSuccess) {
++            std::string id(pci);
++            std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return (char) tolower(c); });
++            (void) ggml_cuda_drm_version_of(id, rt.drm_major, rt.drm_minor);
++        }
++        rt.gate = ggml_cuda_rocr_timeline_gate();
++        const bool drm_old = rt.drm_major >= 0 && (rt.drm_major < 3 || (rt.drm_major == 3 && rt.drm_minor < 64));
++        rt.hang = drm_old && rt.gate == 0;
++        if (rt.hang && rt.why.empty()) {
++            rt.why = "hipMemSetAccess would never return: this ROCr waits for a VM timeline point the amdgpu DRM interface "
++                "before 3.64 does not signal (ROCm/rocm-systems#9820); needs a ROCr with the fix (#9821) or a newer kernel";
++        }
++    }
++#endif
++#endif
++    (void) cudaGetLastError();
++    (void) cudaSetDevice(prev);
++    return rt;
++}
++
++static const ggml_cuda_vmm_runtime & ggml_cuda_vmm_runtime_get(int physical) {
++    static std::mutex mtx;
++    static ggml_cuda_vmm_runtime rt[GGML_CUDA_MAX_DEVICES];
++    static bool done[GGML_CUDA_MAX_DEVICES] = {};
++    std::lock_guard<std::mutex> lock(mtx);
++    if (!done[physical]) {
++        done[physical] = true;
++        rt[physical] = ggml_cuda_vmm_runtime_probe(physical);
++        const ggml_cuda_vmm_runtime & r = rt[physical];
++#if defined(GGML_USE_HIP)
++        std::string path = "rocm7 (HIP before 7.14: a reservation per chunk)";
++        if (r.rocm10) {
++            path = "rocm10 (HIP 7.14 or later: libhsakmt VA map with a timeline wait, one reservation per arena); amdgpu DRM " +
++                (r.drm_major >= 0 ? std::to_string(r.drm_major) + "." + std::to_string(r.drm_minor) : std::string("unknown")) +
++                (r.gate == 1 ? ", the ROCr checks the DRM version before the timeline wait (fix #9821)" :
++                 r.gate == 0 ? ", the ROCr waits for the timeline without a DRM version check (no fix #9821)" :
++                               ", unknown whether the ROCr checks the DRM version (fix #9821)");
++        }
++        GGML_LOG_INFO("ggml_cuda_vmm: device %d: runtime VMM support %s, granularity minimum %zu, recommended %zu; HIP runtime %d.%d.%d: path %s\n",
++            physical, r.supported ? "yes" : "no", r.gran_min, r.gran_rec, r.hip_version / 10000000, (r.hip_version / 100000) % 100,
++            r.hip_version % 100000, path.c_str());
++        if (r.rocm10 && !r.hang && r.gate != 1 && r.drm_major < 0) {
++            GGML_LOG_WARN("ggml_cuda_vmm: device %d: the DRM interface version is unknown: if hipMemSetAccess hangs, see ROCm/rocm-systems#9820\n", physical);
++        }
++#else
++        GGML_LOG_INFO("ggml_cuda_vmm: device %d: runtime VMM support %s, granularity minimum %zu, recommended %zu\n",
++            physical, r.supported ? "yes" : "no", r.gran_min, r.gran_rec);
++#endif
++        if (!r.why.empty()) {
++            GGML_LOG_WARN("ggml_cuda_vmm: device %d: no growable (VMM) buffers: %s; the K/V grows by copy\n", physical, r.why.c_str());
++        }
++    }
++    return rt[physical];
++}
++
 +static constexpr size_t GGML_CUDA_VMM_MIN_ALIGN = 2ull << 20; // 2 MiB: section alignment
 +
 +// Every mapping of an arena is one chunk of the same size: the ROCm hipMemSetAccess checks its size against the sizes of the
@@ -937,6 +1191,9 @@ index 9c467ce95..89af7376a 100644
 +    // on HIP an unmapped and released chunk keeps its VRAM until its reservation is freed (NAS test), so this is what makes an
 +    // in-place shrink give the memory back; one reservation for the whole range otherwise
 +    bool        per_chunk = false;
++    // the reservation itself when base was aligned inside a larger one (rocm10 path), 0: base and reserved
++    CUdeviceptr rbase    = 0;
++    size_t      rsize    = 0;
 +};
 +
 +// counters: live arenas, mapped bytes; of the last commit: mapping end -> first access (us), of which the sync (us)
@@ -959,7 +1216,7 @@ index 9c467ce95..89af7376a 100644
 +    if (arena->per_chunk) {
 +        ggml_cuda_vmm_ranges_remove((void *) arena->base); // the chunk reservations went with the sections
 +    } else {
-+        const auto r = cuMemAddressFree(arena->base, arena->reserved);
++        const auto r = arena->rbase ? cuMemAddressFree(arena->rbase, arena->rsize) : cuMemAddressFree(arena->base, arena->reserved);
 +        r_free = (int) r;
 +        if (!GGML_CUDA_VMM_OK(r)) {
 +            GGML_LOG_ERROR("%s: address free %p + %zu failed (%d): the range and its VRAM stay\n", __func__, (void *) arena->base, arena->reserved, r_free);
@@ -1246,25 +1503,28 @@ index 9c467ce95..89af7376a 100644
 +    ggml_backend_cuda_buffer_type_context * buft_ctx = (ggml_backend_cuda_buffer_type_context *) buft->context;
 +    const int device   = buft_ctx->device;
 +    const int physical = ggml_cuda_get_physical_device(device);
++    const ggml_cuda_vmm_runtime & rt = ggml_cuda_vmm_runtime_get(physical);
 +    ggml_cuda_set_device(device);
 +
-+    CUdevice cu_dev;
-+    int vmm = 0;
-+    if (!GGML_CUDA_VMM_OK(cuDeviceGet(&cu_dev, physical)) ||
-+        !GGML_CUDA_VMM_OK(cuDeviceGetAttribute(&vmm, CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, cu_dev)) || !vmm) {
-+        GGML_CUDA_VMM_LOG("%s: device %d: no VMM support\n", __func__, device);
++    // no growable buffer: a WARN with the reason, once per device and reason
++    auto refuse = [&](const std::string & why) -> void * {
++        static std::mutex mtx;
++        static std::set<std::pair<int, std::string>> logged;
++        std::lock_guard<std::mutex> lock(mtx);
++        if (logged.insert({ device, why }).second) {
++            GGML_LOG_WARN("%s: device %d: no growable (VMM) buffer: %s; the K/V grows by copy\n", __func__, device, why.c_str());
++        }
 +        return nullptr;
++    };
++    if (!rt.why.empty()) {
++        return refuse(rt.why);
 +    }
 +    CUmemAllocationProp prop = {};
 +    prop.type          = CU_MEM_ALLOCATION_TYPE_PINNED;
 +    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
 +    prop.location.id   = physical;
-+    size_t gran_rec = 0;
-+    size_t gran_min = 0;
-+    if (!GGML_CUDA_VMM_OK(cuMemGetAllocationGranularity(&gran_rec, &prop, CU_MEM_ALLOC_GRANULARITY_RECOMMENDED)) ||
-+        !GGML_CUDA_VMM_OK(cuMemGetAllocationGranularity(&gran_min, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM))) {
-+        return nullptr;
-+    }
++    const size_t gran_rec = rt.gran_rec;
++    const size_t gran_min = rt.gran_min;
 +    size_t align = std::max(gran_rec, GGML_CUDA_VMM_MIN_ALIGN);
 +    if (gran_min > 0) {
 +        align = gran_min * ((align + gran_min - 1) / gran_min);
@@ -1303,12 +1563,28 @@ index 9c467ce95..89af7376a 100644
 +    GGML_CUDA_VMM_LOG("%s: device %d (physical %d): reserve %zu bytes at %p (granularity recommended %zu, minimum %zu, chunk alignment %zu): %d\n",
 +        __func__, device, physical, reserved, (void *) base, gran_rec, gran_min, align, (int) r_reserve);
 +    if (!GGML_CUDA_VMM_OK(r_reserve)) {
-+        return nullptr;
++        (void) cudaGetLastError();
++        return refuse("reserving " + std::to_string(reserved) + " bytes of address space failed (" + std::to_string((int) r_reserve) + ")");
 +    }
-+    // a reservation per chunk (HIP, unless GGML_CUDA_VMM_RESERVE=range or one failed before): the range found here is given
-+    // back, the sections reserve their chunks in it at the same addresses (checked)
++    // rocm10: the runtime ignores the alignment of the reservation; an unaligned base is moved up inside a larger one
++    CUdeviceptr rbase = 0;
++    size_t      rsize = 0;
++    if (rt.rocm10 && (uintptr_t) base % align != 0) {
++        (void) cuMemAddressFree(base, reserved);
++        rsize = reserved + align;
++        const auto r_again = cuMemAddressReserve(&rbase, rsize, align, 0, 0);
++        GGML_CUDA_VMM_LOG("%s: base %p not aligned to %zu: reserve %zu bytes: %p, %d\n", __func__, (void *) base, align, rsize, (void *) rbase, (int) r_again);
++        if (!GGML_CUDA_VMM_OK(r_again)) {
++            (void) cudaGetLastError();
++            return refuse("reserving " + std::to_string(rsize) + " bytes of address space for an aligned base failed (" + std::to_string((int) r_again) + ")");
++        }
++        base = (CUdeviceptr) (((uintptr_t) rbase + align - 1) / align * align);
++    }
++    // a reservation per chunk (HIP rocm7, unless GGML_CUDA_VMM_RESERVE=range or one failed before): the range found here is
++    // given back, the sections reserve their chunks in it at the same addresses (checked); rocm10: one reservation, unless
++    // GGML_CUDA_VMM_RESERVE is set to something else than range (to measure the per-chunk layout there)
 +#if defined(GGML_USE_HIP)
-+    bool per_chunk = true;
++    bool per_chunk = !rt.rocm10;
 +#else
 +    bool per_chunk = false;
 +#endif
@@ -1317,11 +1593,14 @@ index 9c467ce95..89af7376a 100644
 +    }
 +    per_chunk = per_chunk && !ggml_cuda_vmm_per_chunk_failed;
 +    if (per_chunk) {
-+        const auto r_free = cuMemAddressFree(base, reserved);
++        const auto r_free = rbase ? cuMemAddressFree(rbase, rsize) : cuMemAddressFree(base, reserved);
 +        if (!GGML_CUDA_VMM_OK(r_free)) {
 +            GGML_LOG_WARN("%s: giving back the range for the chunk reservations failed (%d), one range is kept\n", __func__, (int) r_free);
 +            (void) cudaGetLastError();
 +            per_chunk = false;
++        } else {
++            rbase = 0;
++            rsize = 0;
 +        }
 +    }
 +    GGML_CUDA_VMM_LOG("%s: chunk %zu bytes, %s\n", __func__, chunk, per_chunk ? "a reservation per chunk" : "one reservation");
@@ -1330,6 +1609,8 @@ index 9c467ce95..89af7376a 100644
 +    auto * arena = new ggml_cuda_vmm_arena { buft, device, physical, base, reserved, align, 1 };
 +    arena->chunk     = chunk;
 +    arena->per_chunk = per_chunk;
++    arena->rbase     = rbase;
++    arena->rsize     = rsize;
 +    if (per_chunk) {
 +        ggml_cuda_vmm_ranges_add((void *) base, reserved, chunk);
 +    }
@@ -1357,7 +1638,8 @@ index 9c467ce95..89af7376a 100644
 +    auto * arena = (ggml_cuda_vmm_arena *) arena_ptr;
 +    const size_t section = arena->align * ((std::max(size, max_size) + arena->align - 1) / arena->align);
 +    if (offset % arena->align != 0 || offset + section > arena->reserved) {
-+        GGML_CUDA_VMM_LOG("%s: section %zu + %zu does not fit the arena (%zu, alignment %zu)\n", __func__, offset, section, arena->reserved, arena->align);
++        GGML_LOG_WARN("%s: no growable (VMM) buffer here: the section %zu + %zu does not fit the arena (%zu, alignment %zu)\n", __func__,
++            offset, section, arena->reserved, arena->align);
 +        return nullptr;
 +    }
 +    ggml_cuda_set_device(arena->device);
@@ -1371,7 +1653,7 @@ index 9c467ce95..89af7376a 100644
 +        return nullptr;
 +    }
 +    if (!ctx->map_to(std::max<size_t>(size, 1))) {
-+        GGML_CUDA_VMM_LOG("%s: mapping %zu bytes failed, no growable buffer\n", __func__, size);
++        GGML_LOG_WARN("%s: no growable (VMM) buffer here: mapping %zu bytes failed (the call above)\n", __func__, size);
 +        delete ctx;
 +        (void) cudaGetLastError();
 +        return nullptr;
@@ -1503,7 +1785,7 @@ index 9c467ce95..89af7376a 100644
  static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
      return 128;
  
-@@ -1177,7 +1919,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+@@ -1177,7 +2187,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
              if ((tensors[i]->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
                  ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
                  ggml_cuda_set_device(cuda_ctx->device);
@@ -1512,7 +1794,7 @@ index 9c467ce95..89af7376a 100644
              }
          }
          NCCL_CHECK(ncclGroupStart());
-@@ -1203,7 +1945,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+@@ -1203,7 +2213,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
          if (tensors[i]->flags & GGML_TENSOR_FLAG_COMPUTE) {
              to_bf16(tensors[i]->data, tmp[i].get(), ne, cuda_ctx->stream());
          } else {
@@ -1521,7 +1803,7 @@ index 9c467ce95..89af7376a 100644
          }
          CUDA_CHECK(cudaGetLastError());
      }
-@@ -2418,7 +3160,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -2418,7 +3428,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
      ggml_cuda_pool_alloc<char>  dst_sorted(ctx.pool(), ne2 *n_expert_used* ne0*ts_dst_sorted);
  
      std::vector<char> ids_host(ggml_nbytes(ids));
@@ -1530,7 +1812,7 @@ index 9c467ce95..89af7376a 100644
      CUDA_CHECK(cudaStreamSynchronize(stream));
  
      for (int64_t i02 = 0; i02 < ne02; ++i02) { // expert matrices
-@@ -2439,7 +3181,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -2439,7 +3449,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
  
      ids_to_sorted_host.insert(ids_to_sorted_host.end(), ids_from_sorted_host.begin(), ids_from_sorted_host.end());
  
@@ -1539,7 +1821,7 @@ index 9c467ce95..89af7376a 100644
      CUDA_CHECK(cudaStreamSynchronize(stream));
  
      const int32_t * ids_to_sorted   = ids_buf_dev.ptr + 0*ne_get_rows;
-@@ -2897,7 +3639,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
+@@ -2897,7 +3907,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -1548,7 +1830,7 @@ index 9c467ce95..89af7376a 100644
  }
  
  static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
-@@ -2906,7 +3648,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
+@@ -2906,7 +3916,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -1557,7 +1839,7 @@ index 9c467ce95..89af7376a 100644
  }
  
  static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data,
-@@ -2916,7 +3658,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
+@@ -2916,7 +3926,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -1566,7 +1848,7 @@ index 9c467ce95..89af7376a 100644
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cuda_ctx->stream()));
  }
  
-@@ -2927,7 +3669,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
+@@ -2927,7 +3937,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -1575,7 +1857,7 @@ index 9c467ce95..89af7376a 100644
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
  }
  
-@@ -2964,12 +3706,12 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+@@ -2964,12 +3974,12 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
          const int src_physical = ggml_cuda_get_physical_device(cuda_ctx_src->device);
          const int dst_physical = ggml_cuda_get_physical_device(cuda_ctx_dst->device);
          if (src_physical == dst_physical) {
@@ -1590,7 +1872,7 @@ index 9c467ce95..89af7376a 100644
  #endif // GGML_CUDA_NO_PEER_COPY
          }
  
-@@ -2985,7 +3727,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+@@ -2985,7 +3995,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
          CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx_dst->stream(), cuda_ctx_src->copy_event, 0));
      } else {
          // src and dst are on the same backend
@@ -1599,7 +1881,7 @@ index 9c467ce95..89af7376a 100644
      }
      return true;
  }
-@@ -6556,6 +7298,41 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -6556,6 +7566,41 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }
@@ -8002,7 +8284,7 @@ index 39c5619df..9679bf588 100644
      // true until then, because the first output_reserve() runs before any graph is reserved
      bool graph_has_logits = true;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a1ec67e26..33bfaaa10 100644
+index a1ec67e26..84219e221 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -109,6 +109,9 @@ llama_kv_cache::llama_kv_cache(
@@ -8074,7 +8356,7 @@ index a1ec67e26..33bfaaa10 100644
          slot_info sinfo;
  
          bool res = true;
-@@ -2944,6 +2983,848 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
+@@ -2944,6 +2983,859 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
      }
  }
  
@@ -8264,6 +8546,17 @@ index a1ec67e26..33bfaaa10 100644
 +        __func__, get_size(), dyn_max, dyn_chunk, dyn_chunk * per_cell / 1024.0 / 1024.0,
 +        vmm_chunk > 0 ? ", one VMM chunk per section" : "", n_vmm, n_dev, n_dev - n_vmm,
 +        dyn_vmm_off ? " (LLAMA_KV_NO_VMM)" : (n_vmm < n_dev ? " (no VMM on this backend/device, or flex layers)" : ""));
++    // a device layer without a growable buffer that is not a flex layer: the VMM path is off, said loudly
++    size_t n_flex = 0;
++    for (size_t ikv = 0; ikv < layers.size(); ++ikv) {
++        n_flex += !dyn_vmm[ikv] && layers[ikv].k->buffer && !ggml_backend_buffer_is_host(layers[ikv].k->buffer) &&
++            flex_kv_layers.count(layers[ikv].il) > 0;
++    }
++    if (n_dev > n_vmm + n_flex) {
++        LLAMA_LOG_WARN("%s: %zu device layers without a growable (VMM) K/V buffer, their K/V grows by copy: %s\n", __func__,
++            n_dev - n_vmm - n_flex, dyn_vmm_off ? "LLAMA_KV_NO_VMM is set" :
++            "the backend has no growable buffers, or it refused them (its WARN above says why)");
++    }
 +    return true;
 +}
 +
@@ -8923,7 +9216,7 @@ index a1ec67e26..33bfaaa10 100644
  //
  // llama_kv_cache_context
  //
-@@ -3096,3 +3977,81 @@ void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama
+@@ -3096,3 +3988,81 @@ void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama
  void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
      kv->get_prev_tokens(ubatch, n, res);
  }

@@ -185,6 +185,10 @@ jobs:
             bash -n "$T/vmm-stress.sh"
             rc=0; "$T/vmm-stress-impl" || rc=$?
             test "$rc" -eq 2
+            rc=0; "$T/vmm-stress" || rc=$?
+            test "$rc" -eq 2
+            # the ROCr with the DRM 3.64 gate of its VM timeline wait (rocm-systems#9821, docs/DECISIONS.md 131)
+            grep -qa drmGetVersion /usr/lib/ollama/rocm_v10/libhsa-runtime64.so.1
           '
 
       # what differs from the previous build of the branch (file names; sizes of every rebuilt file differ anyway); the

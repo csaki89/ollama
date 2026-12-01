@@ -203,6 +203,32 @@ ENV CMAKE_GENERATOR=Ninja LDFLAGS=-s CCACHE_DIR=/root/.ccache CCACHE_MAXSIZE=5G
 ENV ROCM_PATH=/opt/rocm CMAKE_PREFIX_PATH=/opt/rocm
 ENV PATH=/opt/rocm/llvm/bin:/opt/rocm/bin:$PATH
 
+# dual-buffer fork: the ROCr of ROCm 10.2 waits in hipMemSetAccess for a VM timeline point that an amdgpu DRM interface before
+# 3.64 never signals (ROCm/rocm-systems#9820: the VMM K/V and every HIP VMM mapping hang); the fix (#9821) is not in 10.2, so
+# libhsa-runtime64 is built from the source of the 10.2 tag with that commit applied (docs/DECISIONS.md 131)
+FROM rocm-10-deps AS rocr-10-fix
+ARG ROCR10_SOURCE=43fa692e568e65a1fb84f2d1c74415b042839f10
+ARG ROCR10_FIX=7db7f3ac60ad5c51f4443b72e0321d2e29159046
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends g++ libdrm-dev libelf-dev libnuma-dev pkg-config python3 xxd \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -e; \
+    git init -q /rocr; cd /rocr; \
+    git remote add origin https://github.com/ROCm/rocm-systems.git; \
+    git sparse-checkout set --no-cone /projects/rocr-runtime/; \
+    git fetch -q --depth 1 --filter=blob:none origin "$ROCR10_SOURCE"; \
+    git checkout -q FETCH_HEAD; \
+    git fetch -q --depth 2 --filter=blob:none origin "$ROCR10_FIX"; \
+    git diff "$ROCR10_FIX~1" "$ROCR10_FIX" -- projects/rocr-runtime | git apply; \
+    grep -q hsakmt_drm_supports_vm_timeline projects/rocr-runtime/libhsakmt/src/fmm.c; \
+    cmake -S projects/rocr-runtime -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX=/opt/rocr-fix \
+        -DCMAKE_PREFIX_PATH="/opt/rocm;/opt/rocm/llvm;/opt/rocm/lib/llvm"; \
+    cmake --build build -- -l $(nproc); \
+    cmake --install build; \
+    L=$(ls /opt/rocr-fix/lib*/libhsa-runtime64.so.1.* | head -1); ls -la "$L"; \
+    nm -D --undefined-only "$L" | grep -w drmGetVersion; \
+    rm -rf /rocr
+
 FROM rocm-10-deps AS llama-server-rocm_v10
 ARG LLAMA_SERVER_ROCM_CMAKE_ARGS=
 ARG ROCM_KEEP_ARCH=
@@ -229,6 +255,19 @@ RUN --mount=type=cache,target=/root/.ccache \
     cp tools/dualbuf/vmm-stress.sh "$T/"; chmod +x "$T/vmm-stress.sh"; \
     ccache -s || true; \
     rm -rf "$B"
+# the fixed libhsa-runtime64 (rocr-10-fix) in place of the shipped one; its libraries that are not there yet next to it
+COPY --from=rocr-10-fix /opt/rocr-fix /opt/rocr-fix
+RUN set -e; \
+    D=dist/lib/ollama/rocm_v10; L=$(ls /opt/rocr-fix/lib*/libhsa-runtime64.so.1.* | head -1); \
+    ls -la "$D"/libhsa-runtime64.so*; \
+    n=0; for f in "$D"/libhsa-runtime64.so*; do if [ ! -L "$f" ]; then cp -f "$L" "$f"; n=$((n + 1)); fi; done; test "$n" -gt 0; \
+    for dep in $(ldd "$L" | awk '/=> \// { print $3 }'); do \
+        b=$(basename "$dep"); \
+        case "$b" in libc.so*|libm.so*|libstdc++*|libgcc_s*|ld-linux*|libz.so*|libzstd*|libpthread*|libdl.so*|librt.so*) continue ;; esac; \
+        [ -e "$D/$b" ] || { cp -L "$dep" "$D/$b"; echo "added $b"; }; \
+    done; \
+    LD_LIBRARY_PATH="$D" ldd "$D/libhsa-runtime64.so.1" | tee /tmp/ldd.txt; ! grep -q "not found" /tmp/ldd.txt; \
+    rm -rf /opt/rocr-fix
 RUN rm -f dist/lib/ollama/rocm_v10/rocblas/library/*gfx90[06]*
 RUN if [ -n "$ROCM_KEEP_ARCH" ]; then \
         for d in dist/lib/ollama/rocm_v10/rocblas/library dist/lib/ollama/rocm_v10/hipblaslt/library; do \

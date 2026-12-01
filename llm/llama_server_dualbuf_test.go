@@ -282,3 +282,24 @@ func TestDualbufPatchUnparkWithinBudget(t *testing.T) {
 		t.Fatal("patch 003: the K/V of a flex layer still off goes back to the device")
 	}
 }
+
+// DECISIONS 131: the HIP VMM path by the runtime version, the hang guard of a ROCr without rocm-systems#9821, loud fallbacks
+func TestDualbufPatchVmmRocm10Path(t *testing.T) {
+	cu := patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu")
+	for _, s := range []string{
+		"+static constexpr int GGML_CUDA_HIP_VMM_TIMELINE = 71400000; // HIP_VERSION of 7.14",
+		"+    (void) hipRuntimeGetVersion(&rt.hip_version);",
+		"+        rt.hang = drm_old && rt.gate == 0;",
+		"+    bool per_chunk = !rt.rocm10;",
+		"+    if (rt.rocm10 && (uintptr_t) base % align != 0) {",
+		"+        (void) ggml_cuda_vmm_runtime_get(id);",
+		"no growable (VMM) buffer: %s; the K/V grows by copy",
+	} {
+		if !strings.Contains(cu, s) {
+			t.Fatalf("patch 003: the HIP VMM path by the runtime version is missing (%q)", s)
+		}
+	}
+	if !strings.Contains(patch003Hunk(t, "src/llama-kv-cache.cpp"), "device layers without a growable (VMM) K/V buffer, their K/V grows by copy") {
+		t.Fatal("patch 003: a K/V that grows by copy is not a WARN")
+	}
+}
