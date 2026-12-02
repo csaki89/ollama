@@ -303,3 +303,32 @@ func TestDualbufPatchVmmRocm10Path(t *testing.T) {
 		t.Fatal("patch 003: a K/V that grows by copy is not a WARN")
 	}
 }
+
+// DECISIONS 132: the placement check and the split profile after an unpark, the put-back within the measured free memory
+func TestDualbufPatchUnparkPlacementCheck(t *testing.T) {
+	ctx := patch003Hunk(t, "src/llama-context.cpp")
+	for _, s := range []string{
+		"placement check %s: OK: %s",
+		"the scheduler still has its host copy as the offload source",
+		"the runtime places its data outside the device memory",
+		"the previous graph was built before the last placement change",
+		"zones: the steps took %.0f MiB more device memory than booked",
+		"placement_check(\"after the unpark\");",
+	} {
+		if !strings.Contains(ctx, s) {
+			t.Fatalf("patch 003: the placement check after an unpark is missing (%q)", s)
+		}
+	}
+	be := patch003Hunk(t, "ggml/src/ggml-backend.cpp")
+	for _, s := range []string{
+		"profile: %d splits, %d nodes, %.2f ms (each split synchronously)",
+		"weight reads of a device split from a host buffer",
+	} {
+		if !strings.Contains(be, s) {
+			t.Fatalf("patch 003: the split profile is missing (%q)", s)
+		}
+	}
+	if !strings.Contains(patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu"), "\"ggml_backend_dev_ptr_on_device\"") {
+		t.Fatal("patch 003: the HIP/CUDA pointer query is missing")
+	}
+}
