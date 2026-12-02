@@ -332,3 +332,32 @@ func TestDualbufPatchUnparkPlacementCheck(t *testing.T) {
 		t.Fatal("patch 003: the HIP/CUDA pointer query is missing")
 	}
 }
+
+// DECISIONS 133: the unpark gives the device a new backend as a load does, and the state check compares the runtime state
+// after an unpark with the one after the load
+func TestDualbufPatchUnparkRenewAndStateCheck(t *testing.T) {
+	ctx := patch003Hunk(t, "src/llama-context.cpp")
+	for _, s := range []string{
+		"bool llama_context::backend_renew(ggml_backend_dev_t dev, std::string & why)",
+		"LLAMA_PARK_RENEW_BACKEND",
+		"new %s backend in %.1f ms",
+		"state_check(\"after the unpark\", false, false);",
+		"LLAMA_PARK_WATCH",
+		"state %s (%s) against the load: %s",
+		"pp_power_profile_mode",
+		"/sys/class/kfd/kfd/proc/",
+	} {
+		if !strings.Contains(ctx, s) {
+			t.Fatalf("patch 003: the backend renewal or the state check after an unpark is missing (%q)", s)
+		}
+	}
+	cu := patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu")
+	for _, s := range []string{"\"ggml_backend_get_state\"", "n_graph_capture=%lld", "counters.pool_flush++"} {
+		if !strings.Contains(cu, s) {
+			t.Fatalf("patch 003: the HIP/CUDA runtime state is missing (%q)", s)
+		}
+	}
+	if !strings.Contains(patch003Hunk(t, "src/llama-park-state.h"), "llama_state_star_line") {
+		t.Fatal("patch 003: the state helpers are missing")
+	}
+}
