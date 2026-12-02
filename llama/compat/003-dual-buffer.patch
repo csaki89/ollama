@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel 68fc8fb89): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; the unpark gives the device a new backend as a load does (new streams and runtime queues, an empty pool and CUDA graph cache; LLAMA_PARK_RENEW_BACKEND=0 keeps the old one), and a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load
+multimodel (csaki89/llama.cpp multimodel 56634f9e7): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -782,7 +782,7 @@ index 90a06b97b..b3ff00c65 100644
      } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32) {
          if (can_be_transposed) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9c467ce95..1512b782d 100644
+index 9c467ce95..4289e32cf 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -88,6 +88,7 @@
@@ -2139,7 +2139,7 @@ index 9c467ce95..1512b782d 100644
      if (use_cuda_graph && cuda_graph_update_required) {
          // Start CUDA graph capture
          {
-@@ -6531,8 +7565,76 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -6531,8 +7565,87 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      GGML_UNUSED(reg);
  }
  
@@ -2178,10 +2178,21 @@ index 9c467ce95..1512b782d 100644
 +        return 0;
 +    }
 +    ggml_backend_cuda_context * ctx = (ggml_backend_cuda_context *) backend->context;
-+    int n_streams = 0;
++    int n_streams = 0, n_pending = 0;
 +    size_t pool_bytes = 0;
++    ggml_cuda_set_device(ctx->device);
++    // work still queued on a stream of the backend (a query does not wait; the per-thread and the legacy default stream
++    // are not queried: the runtime creates them at their first use, with a hardware queue)
++    auto pending = [](cudaStream_t s) {
++        const cudaError_t err = cudaStreamQuery(s);
++        (void) cudaGetLastError();
++        return err == cudaErrorNotReady ? 1 : 0;
++    };
 +    for (int s = 0; s < GGML_CUDA_MAX_STREAMS; ++s) {
-+        n_streams  += ctx->streams[ctx->device][s] != nullptr;
++        if (ctx->streams[ctx->device][s] != nullptr) {
++            n_streams++;
++            n_pending += pending(ctx->streams[ctx->device][s]);
++        }
 +        pool_bytes += ctx->pools[ctx->device][s] ? ctx->pools[ctx->device][s]->held_bytes() : 0;
 +    }
 +    int n_graphs = 0, n_instances = 0, n_warm = 0;
@@ -2194,10 +2205,10 @@ index 9c467ce95..1512b782d 100644
 +#endif // USE_CUDA_GRAPH
 +    auto & c = ctx->counters;
 +    const int n = snprintf(buf, size,
-+        "streams=%d;pool_mib=%.1f;graphs=%d;graph_instances=%d;graphs_warm=%d;"
++        "streams=%d;pending_streams=%d;pool_mib=%.1f;graphs=%d;graph_instances=%d;graphs_warm=%d;"
 +        "n_graph_replay=%lld;n_graph_capture=%lld;n_graph_direct=%lld;n_graph_instantiate=%lld;n_graph_update=%lld;"
 +        "n_graph_update_fail=%lld;n_pool_malloc=%lld;n_pool_malloc_mib=%.1f;n_pool_flush=%lld;n_pool_free=%lld",
-+        n_streams, pool_bytes / 1048576.0, n_graphs, n_instances, n_warm,
++        n_streams, n_pending, pool_bytes / 1048576.0, n_graphs, n_instances, n_warm,
 +        (long long) c.graph_replay, (long long) c.graph_capture, (long long) c.graph_direct, (long long) c.graph_instantiate,
 +        (long long) c.graph_update, (long long) c.graph_update_fail, (long long) c.pool_malloc, c.pool_malloc_bytes / 1048576.0,
 +        (long long) c.pool_flush, (long long) c.pool_free);
@@ -2216,7 +2227,7 @@ index 9c467ce95..1512b782d 100644
      if (strcmp(name, "ggml_backend_comm_init") == 0) {
          return (void *)ggml_backend_cuda_comm_init;
      }
-@@ -6556,6 +7658,41 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -6556,6 +7669,41 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }
@@ -2310,6 +2321,32 @@ index b0f609990..89cf26547 100644
                                       cudaMemcpyDeviceToDevice, stream));
  
          src += (size_t) ncols * iter_nrows;
+diff --git a/ggml/src/ggml-cuda/vendors/hip.h b/ggml/src/ggml-cuda/vendors/hip.h
+index 0db8e97c9..12d7b8ca2 100644
+--- a/ggml/src/ggml-cuda/vendors/hip.h
++++ b/ggml/src/ggml-cuda/vendors/hip.h
+@@ -120,6 +120,8 @@
+ #define cudaStreamFireAndForget hipStreamFireAndForget
+ #define cudaStreamNonBlocking hipStreamNonBlocking
+ #define cudaStreamPerThread hipStreamPerThread
++#define cudaStreamQuery hipStreamQuery
++#define cudaErrorNotReady hipErrorNotReady
+ #define cudaStreamSynchronize hipStreamSynchronize
+ #define cudaStreamWaitEvent hipStreamWaitEvent
+ #define cudaGraphExec_t hipGraphExec_t
+diff --git a/ggml/src/ggml-cuda/vendors/musa.h b/ggml/src/ggml-cuda/vendors/musa.h
+index 22126decf..55f2e17f8 100644
+--- a/ggml/src/ggml-cuda/vendors/musa.h
++++ b/ggml/src/ggml-cuda/vendors/musa.h
+@@ -94,6 +94,8 @@
+ #define cudaStreamFireAndForget musaStreamFireAndForget
+ #define cudaStreamNonBlocking musaStreamNonBlocking
+ #define cudaStreamPerThread musaStreamPerThread
++#define cudaStreamQuery musaStreamQuery
++#define cudaErrorNotReady musaErrorNotReady
+ #define cudaStreamSynchronize musaStreamSynchronize
+ #define cudaStreamWaitEvent musaStreamWaitEvent
+ #define cudaStream_t musaStream_t
 diff --git a/ggml/src/ggml-vulkan/CMakeLists.txt b/ggml/src/ggml-vulkan/CMakeLists.txt
 index 682b90e16..b77f51e6a 100644
 --- a/ggml/src/ggml-vulkan/CMakeLists.txt
@@ -7315,7 +7352,7 @@ index 3877b69e2..31b855df4 100644
      // State / sessions
      //
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea20062a6..b15f05858 100644
+index ea20062a6..cc4efe80b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -9,14 +9,32 @@
@@ -7409,7 +7446,7 @@ index ea20062a6..b15f05858 100644
  llama_context::llama_context(
          const llama_model & model,
                llama_context_params params) :
-@@ -194,6 +263,56 @@ llama_context::llama_context(
+@@ -194,6 +263,53 @@ llama_context::llama_context(
      t_start_us = model.t_start_us;
      t_load_us  = model.t_load_us;
  
@@ -7448,12 +7485,9 @@ index ea20062a6..b15f05858 100644
 +    if (const char * env = getenv("LLAMA_PARK_PROFILE")) {
 +        park_profile_n = std::max(0, atoi(env));
 +    }
-+    // the generation window of the state check (LLAMA_PARK_WATCH graphs, 0: off) and the new backend at an unpark
++    // the generation window of the state check (LLAMA_PARK_WATCH graphs, 0: off)
 +    if (const char * env = getenv("LLAMA_PARK_WATCH")) {
 +        park_watch_n = std::max(0, atoi(env));
-+    }
-+    if (const char * env = getenv("LLAMA_PARK_RENEW_BACKEND")) {
-+        park_renew_backend = atoi(env) != 0;
 +    }
 +    if (model.park_available()) {
 +        park_profile_left = park_profile_n;
@@ -7466,7 +7500,7 @@ index ea20062a6..b15f05858 100644
      const auto & hparams = model.hparams;
  
      cparams.n_seq_max = std::max(1u, params.n_seq_max);
-@@ -534,6 +653,7 @@ llama_context::llama_context(
+@@ -534,6 +650,7 @@ llama_context::llama_context(
      }
  
      // init the memory module
@@ -7474,7 +7508,7 @@ index ea20062a6..b15f05858 100644
      if (!hparams.vocab_only) {
          llama_memory_params params_mem = {
              /*.type_k    =*/ params.type_k,
-@@ -544,7 +664,52 @@ llama_context::llama_context(
+@@ -544,7 +661,52 @@ llama_context::llama_context(
              /*.no_alloc  =*/ model.no_alloc(),
          };
  
@@ -7528,7 +7562,7 @@ index ea20062a6..b15f05858 100644
      }
  
      // init backends
-@@ -784,10 +949,636 @@ void llama_context::sched_new(size_t max_nodes, bool parallel) {
+@@ -784,10 +946,636 @@ void llama_context::sched_new(size_t max_nodes, bool parallel) {
      sched.reset(ggml_backend_sched_new(
              backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, parallel, cparams.op_offload));
  
@@ -8165,7 +8199,7 @@ index ea20062a6..b15f05858 100644
  void llama_context::sched_reserve() {
      if (!sched_need_reserve) {
          return;
-@@ -942,6 +1733,8 @@ void llama_context::sched_reserve() {
+@@ -942,6 +1730,8 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -8174,7 +8208,7 @@ index ea20062a6..b15f05858 100644
  }
  
  void llama_context::synchronize() {
-@@ -1688,7 +2481,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1688,7 +2478,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
@@ -8190,7 +8224,7 @@ index ea20062a6..b15f05858 100644
          //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
  
          // with pipeline parallelism, the previous graph_compute_async may still be running
-@@ -1724,7 +2524,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1724,7 +2521,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
              return nullptr;
          }
  
@@ -8212,7 +8246,7 @@ index ea20062a6..b15f05858 100644
      }
  
      // set the input data for the input tensors
-@@ -1744,6 +2557,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1744,6 +2554,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -8221,7 +8255,7 @@ index ea20062a6..b15f05858 100644
      ret = GGML_STATUS_SUCCESS;
  
      return res;
-@@ -2003,6 +2818,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2003,6 +2815,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
          return encode(batch_inp);
      }
  
@@ -8237,7 +8271,7 @@ index ea20062a6..b15f05858 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -2089,6 +2913,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2089,6 +2910,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      }
      embd_seq.clear();
  
@@ -8274,7 +8308,7 @@ index ea20062a6..b15f05858 100644
      if (t_compute_start_us == 0) {
          t_compute_start_us = ggml_time_us();
      }
-@@ -2097,8 +2951,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2097,8 +2948,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -8283,7 +8317,7 @@ index ea20062a6..b15f05858 100644
      bool did_optimize = false;
  
      // handle any pending shifts/copies
-@@ -4273,6 +5125,8 @@ llama_context_params llama_context_default_params() {
+@@ -4273,6 +5122,8 @@ llama_context_params llama_context_default_params() {
          /*.type_k                      =*/ GGML_TYPE_F16,
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
@@ -8292,7 +8326,7 @@ index ea20062a6..b15f05858 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
-@@ -4758,6 +5612,797 @@ bool llama_memory_can_shift(llama_memory_t mem) {
+@@ -4758,6 +5609,796 @@ bool llama_memory_can_shift(llama_memory_t mem) {
      return mem->get_can_shift();
  }
  
@@ -8440,16 +8474,6 @@ index ea20062a6..b15f05858 100644
 +        cparams.op_offload = park_op_offload;
 +        parked = false;
 +    }
-+    // unpark: a new backend for the device, as at a load (new streams and runtime queues, an empty pool and CUDA graph cache;
-+    // the old one lived through the park and whatever ran on the device meanwhile; docs/DECISIONS.md 55). A move's unpark
-+    // has a new backend already.
-+    std::string renew = "";
-+    if (!to_park && !park_from_file) {
-+        const int64_t tr = ggml_time_us();
-+        std::string why;
-+        renew = backend_renew(dev, why) ? format(", new %s backend in %.1f ms", ggml_backend_dev_name(dev), (ggml_time_us() - tr) / 1000.0)
-+                                        : ", the backend kept (" + why + ")";
-+    }
 +    // the scheduler is built again: the device compute buffer of the old one is freed; parked, the new one plans nothing on the device
 +    sched_need_reserve = true;
 +    sched_reserve();
@@ -8477,12 +8501,15 @@ index ea20062a6..b15f05858 100644
 +    }
 +    size_t drv1 = 0, sys1 = 0;
 +    measure(drv1, sys1);
-+    LLAMA_LOG_INFO("%s: %s%s: weights %.2f MiB in %.1f ms (%.2f GB/s), K/V %.2f MiB in %.1f ms, scheduler %.1f ms%s%s; device free: driver %.0f -> %.0f MiB, sysfs %s -> %s MiB\n",
++    LLAMA_LOG_INFO("%s: %s%s: weights %.2f MiB in %.1f ms (%.2f GB/s), K/V %.2f MiB in %.1f ms, scheduler %.1f ms%s; device free: driver %.0f -> %.0f MiB, sysfs %s -> %s MiB\n",
 +        __func__, to_park ? "parked" : "unparked", ok ? "" : " (with errors)",
 +        w_bytes / 1048576.0, (t1 - t0) / 1000.0, t1 > t0 ? w_bytes / 1e3 / (double) (t1 - t0) : 0.0,
-+        kv_bytes / 1048576.0, (t2 - t1) / 1000.0, (t3 - t2) / 1000.0, flex_back.c_str(), renew.c_str(), drv0 / 1048576.0, drv1 / 1048576.0,
++        kv_bytes / 1048576.0, (t2 - t1) / 1000.0, (t3 - t2) / 1000.0, flex_back.c_str(), drv0 / 1048576.0, drv1 / 1048576.0,
 +        sys0 ? std::to_string(sys0 >> 20).c_str() : "-", sys1 ? std::to_string(sys1 >> 20).c_str() : "-");
 +    zones_log_state(to_park ? "parked" : "unparked");
++    if (to_park) {
++        park_gpu_check();
++    }
 +    if (!to_park) {
 +        placement_check("after the unpark");
 +        state_check("after the unpark", false, false);
@@ -8660,6 +8687,7 @@ index ea20062a6..b15f05858 100644
 +    auto per_graph = [&](double v) {
 +        return format("%.2f", n_graphs > 0 ? v / n_graphs : v);
 +    };
++    state_runlist_why.clear();
 +
 +    // the context
 +    add("threads", format("%d/%d", cparams.n_threads, cparams.n_threads_batch));
@@ -8678,6 +8706,11 @@ index ea20062a6..b15f05858 100644
 +    }
 +    if (memory) {
 +        add("kv_dev_mib", format("%.0f", zones_dev_bytes(memory.get()) / 1048576.0));
++    }
++
++    // the HIP runtime's cap of hardware queues per process (unset: the runtime's own number)
++    if (const char * env = getenv("GPU_MAX_HW_QUEUES")) {
++        add("env.GPU_MAX_HW_QUEUES", env);
 +    }
 +
 +    // the backends: streams, pool, CUDA graphs, and what they did since the last snapshot
@@ -8725,6 +8758,7 @@ index ea20062a6..b15f05858 100644
 +
 +        unsigned domain = 0, location = 0;
 +        std::string gpu_id;
++        unsigned long long n_hw = 0; // the hardware queue slots the KFD has on the GPU
 +        if (llama_state_pci_location(props.device_id, domain, location)) {
 +            const std::string topo = "/sys/class/kfd/kfd/topology/nodes/";
 +            for (const auto & n : state_list_dir(topo)) {
@@ -8732,6 +8766,9 @@ index ea20062a6..b15f05858 100644
 +                unsigned long long loc = 0, dom = 0;
 +                if (llama_state_prop(p, "location_id", loc) && loc == location && (!llama_state_prop(p, "domain", dom) || dom == domain)) {
 +                    gpu_id = llama_state_trim(state_read(topo + n + "/gpu_id"));
++                    if (!llama_state_prop(p, "num_cp_queues", n_hw)) {
++                        n_hw = 0;
++                    }
 +                    break;
 +                }
 +            }
@@ -8772,6 +8809,11 @@ index ea20062a6..b15f05858 100644
 +            add("kfd.queues", format("compute %d, sdma %d", n_compute, n_sdma));
 +            add("kfd.self", self);
 +            add("kfd.procs", list); // pid:compute/sdma queues/VRAM MiB/evicted ms
++            if (n_hw > 0) {
++                add("kfd.hw_queues", std::to_string(n_hw));
++            }
++            state_runlist_why = llama_state_runlist(n_compute, (long long) n_hw, n_procs);
++            add("kfd.runlist", n_hw == 0 ? "" : state_runlist_why.empty() ? "fits" : "oversubscribed");
 +            if (n_graphs > 0 && state_evicted_ms >= 0) {
 +                add("kfd.n_evicted_ms", per_graph((double) (evicted - state_evicted_ms)));
 +            }
@@ -8818,6 +8860,7 @@ index ea20062a6..b15f05858 100644
 +    }
 +    const char * kind = gen ? "generation" : "idle";
 +    LLAMA_LOG_INFO("%s: state %s (%s%s): %s\n", __func__, when, kind, gen ? ", counts per graph" : "", llama_state_join(cur).c_str());
++    gpu_check(when, cur);
 +    state_kv & r = gen ? state_ref_gen : state_ref_idle;
 +    if (ref) {
 +        r = cur;
@@ -8882,61 +8925,51 @@ index ea20062a6..b15f05858 100644
 +    state_check(park_watch_tag.c_str(), true, park_watch_ref, park_watch_count, ms);
 +}
 +
-+bool llama_context::backend_renew(ggml_backend_dev_t dev, std::string & why) {
-+    // the same checks as a move: a state that holds the backend itself stays with it
-+    if (!park_renew_backend) {
-+        why = "LLAMA_PARK_RENEW_BACKEND=0";
-+    } else if (!dev) {
-+        why = "no device";
-+    } else if (moe_cache) {
-+        why = "the MoE cache";
-+    } else if (buf_layer_inp_dev || layer_inp_backend) {
-+        why = "the layer input device buffer";
-+    } else if (!sampling.samplers.empty()) {
-+        why = "the backend samplers";
-+    }
-+    size_t idx = SIZE_MAX;
-+    for (size_t i = 0; why.empty() && i < backends.size(); ++i) {
-+        if (ggml_backend_get_device(backends[i].get()) == dev) {
-+            idx = i;
++void llama_context::gpu_check(const char * when, const state_kv & cur) {
++    auto get = [&](const std::string & key) -> std::string {
++        for (const auto & [k, v] : cur) {
++            if (k == key) {
++                return v;
++            }
++        }
++        return "";
++    };
++    // work still queued on this process's streams (a park synchronizes first, so this is work nothing waits for)
++    int n_pending = 0;
++    for (const auto & [k, v] : cur) {
++        const size_t dot = k.find('.');
++        if (dot != std::string::npos && k.compare(dot + 1, std::string::npos, "pending_streams") == 0) {
++            n_pending += atoi(v.c_str());
 +        }
 +    }
-+    if (why.empty() && idx == SIZE_MAX) {
-+        why = "no backend on the device";
++    if (n_pending > 0) {
++        LLAMA_LOG_WARN("%s: %s: work is still queued on %d stream(s) of this process: it keeps the GPU busy and its queues active\n",
++            __func__, when, n_pending);
 +    }
-+    if (!why.empty()) {
-+        return false;
++    // an oversubscribed KFD runlist: the queues of all processes on the GPU above its hardware queue slots
++    if (!state_runlist_why.empty()) {
++        const std::string cap = get("env.GPU_MAX_HW_QUEUES");
++        LLAMA_LOG_WARN("%s: %s: the KFD runlist of the GPU is oversubscribed (%s; queues per process: %s): the hardware scheduler "
++            "maps the queues in turns, the GPU stays busy with no work queued and a process whose queues are out waits for a time "
++            "slice at every submission; %s. Fewer hardware queues per process (GPU_MAX_HW_QUEUES%s) or fewer processes on the GPU\n",
++            __func__, when, state_runlist_why.c_str(), get("kfd.procs").c_str(),
++            parked ? "this parked process keeps its queues there" : "this process may be the one that waits",
++            cap.empty() ? ", unset now" : (", now " + cap).c_str());
 +    }
-+    ggml_backend_t nb = ggml_backend_dev_init(dev, nullptr);
-+    if (!nb) {
-+        why = "the new backend did not initialize";
-+        return false;
-+    }
-+    // the scheduler (its events and graph copies) goes first, then the old backend (its streams, pool and graph cache)
-+    if (sched) {
-+        ggml_backend_sched_synchronize(sched.get());
-+    }
-+    ggml_backend_synchronize(backends[idx].get());
-+    sched.reset();
-+    for (auto & res : gf_res_prev) {
-+        res.reset();
-+    }
-+    gf_res_prev_active = nullptr;
-+    ggml_backend_t old = backends[idx].get();
-+    for (auto & p : set_n_threads_fns) {
-+        if (p.first == old) {
-+            p.first = nb;
++}
++
++void llama_context::park_gpu_check() {
++    // after the park: the device is not used by this process any more; what it still has there, and how busy the GPU is
++    const state_kv cur = state_snapshot(0);
++    state_kv shown;
++    for (const auto & [k, v] : cur) {
++        if (k.find("pending_streams") != std::string::npos || k.compare(0, 4, "kfd.") == 0 || k == "gpu.busy" ||
++            k.compare(0, 4, "env.") == 0) {
++            shown.emplace_back(k, v);
 +        }
 +    }
-+    for (auto & p : backend_ptrs) {
-+        if (p == old) {
-+            p = nb;
-+        }
-+    }
-+    backends[idx].reset(nb);
-+    set_abort_callback(abort_callback, abort_callback_data);
-+    sched_need_reserve = true;
-+    return true;
++    LLAMA_LOG_INFO("%s: after the park: %s\n", __func__, shown.empty() ? "no device state" : llama_state_join(shown).c_str());
++    gpu_check("after the park", cur);
 +}
 +
 +ggml_backend_dev_t llama_context::active_device() const {
@@ -9091,7 +9124,7 @@ index ea20062a6..b15f05858 100644
  
  // deprecated
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 39c5619df..9b4bbca51 100644
+index 39c5619df..68a530123 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -19,6 +19,7 @@
@@ -9102,7 +9135,7 @@ index 39c5619df..9b4bbca51 100644
  
  class llama_io_read_i;
  class llama_io_write_i;
-@@ -379,6 +380,139 @@ private:
+@@ -379,6 +380,141 @@ private:
  
      bool sched_need_reserve = true;
  
@@ -9179,11 +9212,13 @@ index 39c5619df..9b4bbca51 100644
 +    int64_t  state_cpu_us      = 0; // the process CPU time, involuntary context switches, KFD eviction time at the last snapshot
 +    int64_t  state_nivcsw      = 0;
 +    int64_t  state_evicted_ms  = -1;
++    std::string state_runlist_why; // the KFD runlist of the GPU is oversubscribed: the counts (empty: it fits, or unknown)
 +
-+    // the unpark brings a new backend for the model's device (new streams and runtime queues, an empty pool and CUDA graph
-+    // cache), as a load does (LLAMA_PARK_RENEW_BACKEND=0: the old one stays); false with the reason when it stays
-+    bool backend_renew(ggml_backend_dev_t dev, std::string & why);
-+    bool park_renew_backend = true;
++    // the GPU self-check (DECISIONS.md 56): work still queued on this process's streams, and an oversubscribed KFD runlist
++    // (the queues of all processes on the GPU above its hardware queue slots), WARN with the cause; after the park also how
++    // busy the GPU is while this process has nothing queued
++    void gpu_check(const char * when, const state_kv & cur);
++    void park_gpu_check();
 +
 +public:
 +    // dynamic KV: room for n_tokens new tokens after the cells in use, in one step (llama_memory_reserve)
@@ -11899,10 +11934,10 @@ index 9c0a51f3d..7229d83f4 100644
      struct impl;
 diff --git a/src/llama-park-state.h b/src/llama-park-state.h
 new file mode 100644
-index 000000000..b87a8759f
+index 000000000..e8d67bc31
 --- /dev/null
 +++ b/src/llama-park-state.h
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,178 @@
 +#pragma once
 +
 +// dual-buffer fork: the text helpers of the runtime state snapshot (llama_context::state_snapshot, docs/DECISIONS.md 55);
@@ -12059,6 +12094,21 @@ index 000000000..b87a8759f
 +    return res;
 +}
 +
++// the KFD runlist of a GPU (DECISIONS.md 56): with the hardware scheduler every user-mode compute queue of every process
++// needs a hardware queue slot; when the queues of all processes on the GPU are more than the slots the KFD has
++// (topology num_cp_queues), the runlist is oversubscribed ("Runlist is getting oversubscribed" in the kernel log) and the
++// scheduler maps the queues in turns: the GPU stays busy with no work queued, and a process whose queues are out waits
++// for a time slice at every submission. Empty when the counts are unknown or fit; else the cause in words.
++inline std::string llama_state_runlist(int n_compute, long long n_hw, int n_procs) {
++    if (n_hw <= 0 || n_compute <= n_hw) {
++        return "";
++    }
++    char buf[256];
++    snprintf(buf, sizeof(buf), "%d compute queues of %d processes on the GPU, the KFD has %lld hardware queues for them", n_compute,
++        n_procs, n_hw);
++    return buf;
++}
++
 +inline std::string llama_state_join(const llama_state_kv & kv) {
 +    std::string res;
 +    for (const auto & [key, value] : kv) {
@@ -12080,10 +12130,10 @@ index 4224a15ae..60c1ba7c8 100644
  llama_test(test-jinja  NAME test-jinja-py  ARGS -py  LABEL "python behavior")
 diff --git a/tests/test-park-state.cpp b/tests/test-park-state.cpp
 new file mode 100644
-index 000000000..06d10b3d8
+index 000000000..36b53fe91
 --- /dev/null
 +++ b/tests/test-park-state.cpp
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,77 @@
 +// dual-buffer fork: the text helpers of the runtime state check after an unpark (src/llama-park-state.h, DECISIONS.md 55)
 +
 +#include "../src/llama-park-state.h"
@@ -12150,6 +12200,10 @@ index 000000000..06d10b3d8
 +    check(n == 3, "diff count");
 +    check_eq(llama_state_diff(ref, ref, &n), "", "no diff");
 +    check(n == 0, "no diff count");
++    // the KFD runlist: two processes of 5 compute queues on a GPU whose KFD has 8 hardware queues
++    check_eq(llama_state_runlist(10, 8, 2), "10 compute queues of 2 processes on the GPU, the KFD has 8 hardware queues for them", "runlist oversubscribed");
++    check_eq(llama_state_runlist(8, 8, 2), "", "runlist full but fits");
++    check_eq(llama_state_runlist(10, 0, 2), "", "runlist slots unknown");
 +    check_eq(llama_state_join({ { "a", "1" }, { "b", "x y" } }), "a=1, b=x y", "join");
 +
 +    if (n_fail == 0) {

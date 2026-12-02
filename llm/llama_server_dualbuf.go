@@ -516,3 +516,34 @@ func dualbufLogROCmEnv(model string, env map[string]string) {
 	}
 	slog.Info("dualbuf: ROCm gfx overrides of the runner", "model", model, "env", strings.Join(parts, " "))
 }
+
+// dualbufHWQueuesEnv is the HIP runtime's cap of hardware queues per process. Every runner on a ROCm card keeps its
+// queues there, a parked one too, and the KFD maps the user queues of all processes of a card to the hardware queue
+// slots it has (the topology's num_cp_queues: few on consumer cards). Above that the runlist is oversubscribed: the
+// hardware scheduler maps the queues in turns, the card stays busy with no work queued and a runner whose queues are
+// out waits for a time slice at every submission (docs/DECISIONS.md 134).
+const dualbufHWQueuesEnv = "GPU_MAX_HW_QUEUES"
+
+// dualbufROCmQueueCap gives a runner on a ROCm device one hardware queue for its streams (GPU_MAX_HW_QUEUES=1; a
+// runner uses one stream per device), unless the environment of the server or of the model sets the cap. Nothing for
+// other libraries.
+func dualbufROCmQueueCap(model string, devices []ml.DeviceInfo, env map[string]string) {
+	rocm := false
+	for _, d := range devices {
+		rocm = rocm || d.Library == "ROCm"
+	}
+	if !rocm {
+		return
+	}
+	if v, ok := env[dualbufHWQueuesEnv]; ok {
+		slog.Info("dualbuf: hardware queues per runner from the model's env", "model", model, dualbufHWQueuesEnv, v)
+		return
+	}
+	if v, ok := os.LookupEnv(dualbufHWQueuesEnv); ok {
+		slog.Info("dualbuf: hardware queues per runner from the server's env", "model", model, dualbufHWQueuesEnv, v)
+		return
+	}
+	env[dualbufHWQueuesEnv] = "1"
+	slog.Info("dualbuf: one hardware queue per runner on its ROCm device (the queues of all runners of a card must fit its KFD hardware queues)",
+		"model", model, dualbufHWQueuesEnv, "1")
+}

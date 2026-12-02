@@ -994,6 +994,8 @@ func NewLlamaServerRunner(
 	for k, v := range config.ExtraEnv {
 		serverEnvs[k] = v
 	}
+	// dual-buffer fork: the hardware queues of a ROCm runner (all runners of a card share its KFD queue slots)
+	dualbufROCmQueueCap(modelPath, append(slices.Clone(gpus), config.ExtraDevices...), serverEnvs)
 	// dual-buffer fork: the per-card gfx overrides and visible ROCm devices the runner gets
 	dualbufLogROCmEnv(modelPath, serverEnvs)
 

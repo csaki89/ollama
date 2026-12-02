@@ -333,14 +333,18 @@ func TestDualbufPatchUnparkPlacementCheck(t *testing.T) {
 	}
 }
 
-// DECISIONS 133: the unpark gives the device a new backend as a load does, and the state check compares the runtime state
-// after an unpark with the one after the load
-func TestDualbufPatchUnparkRenewAndStateCheck(t *testing.T) {
+// DECISIONS 133/134: the state check compares the runtime state after an unpark with the one after the load; the GPU
+// self-check warns about work still queued and an oversubscribed KFD runlist; no backend renewal at the unpark
+func TestDualbufPatchStateCheckAndRunlist(t *testing.T) {
 	ctx := patch003Hunk(t, "src/llama-context.cpp")
+	if strings.Contains(ctx, "LLAMA_PARK_RENEW_BACKEND") || strings.Contains(ctx, "backend_renew") {
+		t.Fatal("patch 003: the backend renewal at the unpark is back (DECISIONS 134 took it out)")
+	}
 	for _, s := range []string{
-		"bool llama_context::backend_renew(ggml_backend_dev_t dev, std::string & why)",
-		"LLAMA_PARK_RENEW_BACKEND",
-		"new %s backend in %.1f ms",
+		"void llama_context::park_gpu_check()",
+		"the KFD runlist of the GPU is oversubscribed",
+		"num_cp_queues",
+		"GPU_MAX_HW_QUEUES",
 		"state_check(\"after the unpark\", false, false);",
 		"LLAMA_PARK_WATCH",
 		"state %s (%s) against the load: %s",
@@ -348,16 +352,45 @@ func TestDualbufPatchUnparkRenewAndStateCheck(t *testing.T) {
 		"/sys/class/kfd/kfd/proc/",
 	} {
 		if !strings.Contains(ctx, s) {
-			t.Fatalf("patch 003: the backend renewal or the state check after an unpark is missing (%q)", s)
+			t.Fatalf("patch 003: the state check or the GPU self-check is missing (%q)", s)
 		}
 	}
 	cu := patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu")
-	for _, s := range []string{"\"ggml_backend_get_state\"", "n_graph_capture=%lld", "counters.pool_flush++"} {
+	for _, s := range []string{"\"ggml_backend_get_state\"", "n_graph_capture=%lld", "counters.pool_flush++", "pending_streams=%d"} {
 		if !strings.Contains(cu, s) {
 			t.Fatalf("patch 003: the HIP/CUDA runtime state is missing (%q)", s)
 		}
 	}
-	if !strings.Contains(patch003Hunk(t, "src/llama-park-state.h"), "llama_state_star_line") {
+	if !strings.Contains(patch003Hunk(t, "src/llama-park-state.h"), "llama_state_runlist(") {
 		t.Fatal("patch 003: the state helpers are missing")
+	}
+}
+
+// DECISIONS 134: a ROCm runner gets one hardware queue unless the model's or the server's env sets the cap
+func TestDualbufROCmQueueCap(t *testing.T) {
+	rocm := []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "ROCm"}}}
+	vk := []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "Vulkan"}}}
+	t.Setenv(dualbufHWQueuesEnv, "")
+	os.Unsetenv(dualbufHWQueuesEnv)
+
+	env := map[string]string{}
+	dualbufROCmQueueCap("m", vk, env)
+	if _, ok := env[dualbufHWQueuesEnv]; ok {
+		t.Fatal("a Vulkan runner got the HIP queue cap")
+	}
+	dualbufROCmQueueCap("m", append(slices.Clone(vk), rocm...), env)
+	if env[dualbufHWQueuesEnv] != "1" {
+		t.Fatalf("ROCm runner: %q, want 1", env[dualbufHWQueuesEnv])
+	}
+	env = map[string]string{dualbufHWQueuesEnv: "2"}
+	dualbufROCmQueueCap("m", rocm, env)
+	if env[dualbufHWQueuesEnv] != "2" {
+		t.Fatalf("the model's cap changed: %q", env[dualbufHWQueuesEnv])
+	}
+	t.Setenv(dualbufHWQueuesEnv, "4")
+	env = map[string]string{}
+	dualbufROCmQueueCap("m", rocm, env)
+	if _, ok := env[dualbufHWQueuesEnv]; ok {
+		t.Fatal("the server's cap was overridden")
 	}
 }
