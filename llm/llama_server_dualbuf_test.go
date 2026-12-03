@@ -476,7 +476,7 @@ func TestDualbufPatchKVGrowsInPlace(t *testing.T) {
 	kv := patch003Hunk(t, "src/llama-kv-cache.cpp")
 	for _, s := range []string{
 		"key_of[ikv] = { buft_of[ikv], is_flex(ikv) ? ikv : SIZE_MAX };",
-		"ggml_backend_buft_alloc_buffer(buft_cpu, max_bytes)",
+		"ggml_backend_cpu_buffer_reserve(max_bytes)",
 		"relayout_targets_only = true;",
 		"cannot grow in place, it grows by copy: %s",
 		"growth in place: %zu/%zu layers",
@@ -484,5 +484,35 @@ func TestDualbufPatchKVGrowsInPlace(t *testing.T) {
 		if !strings.Contains(kv, s) {
 			t.Fatalf("patch 003: the in-place K/V growth is missing (%q)", s)
 		}
+	}
+}
+
+// the park puts the K/V into one host area of exactly the used cells, fresh from the OS and prefaulted alongside the copy, the unpark
+// restores the size, and the relayout alloc time comes by step (DECISIONS 137)
+func TestDualbufPatchParkArea(t *testing.T) {
+	kv := patch003Hunk(t, "src/llama-kv-cache.cpp")
+	for _, s := range []string{
+		"area_buf.reset(area_ctx ? ggml_backend_cpu_buffer_reserve(size) : nullptr);",
+		"n = std::min(n, std::max(used_cells(), std::min<uint32_t>(n, 256)));",
+		"n = std::max(park_n, n);",
+		"prefault.wait(vd.data, ggml_nbytes(&vd));",
+		"%zu parked in one host area of %.0f MiB",
+		"copy waiting for the prefault",
+		"ggml_backend_vmm_times",
+	} {
+		if !strings.Contains(kv, s) {
+			t.Fatalf("patch 003: the park area is missing (%q)", s)
+		}
+	}
+	if !strings.Contains(kv, "no clear: the commit zeroed every new mapping of the section") {
+		t.Fatal("patch 003: a committed VMM section is zeroed twice")
+	}
+	for _, s := range []string{"ggml_backend_cpu_buffer_reserve(size_t size)", "MADV_HUGEPAGE"} {
+		if !strings.Contains(patch003Hunk(t, "ggml/src/ggml-backend.cpp"), s) {
+			t.Fatalf("patch 003: the host area from the OS is missing (%q)", s)
+		}
+	}
+	if !strings.Contains(patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu"), "GGML_CUDA_VMM_T(CREATE, cuMemCreate(&handle, chunk, &prop, 0))") {
+		t.Fatal("patch 003: the VMM call times are missing")
 	}
 }
