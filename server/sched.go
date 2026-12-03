@@ -626,6 +626,8 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 				return false
 			}
 
+			// dual-buffer fork: the context within the model's n_ctx_train unless its config section asks for more
+			dualbufCapContext(req, f)
 			predictedCtx := effectiveLlamaServerContext(req.opts.NumCtx, f, numParallel)
 			predicted := llm.PredictServerVRAM(req.model.ModelPath, f, predictedCtx)
 			if req.model.dualbuf != nil && req.model.dualbuf.placement != "" {

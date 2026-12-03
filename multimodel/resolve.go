@@ -3,7 +3,6 @@ package multimodel
 import (
 	"fmt"
 	"math"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,7 +55,7 @@ type Env func(key string) string
 // DefaultWaitTimeout applies to on_busy: wait without a wait_timeout.
 const DefaultWaitTimeout = 60 * time.Second
 
-// SectionFor returns the models key for a model name: the exact name:tag, else the first matching pattern in
+// SectionFor returns the models key for a model name: the exact name:tag, else the first matching pattern (MatchModel) in
 // the order of the file; false when none matches (the model gets the default section). The name is tried as
 // given, without the default registry and namespace, and with ":latest" when it has no tag.
 func (c *Config) SectionFor(name string) (string, bool) {
@@ -92,7 +91,7 @@ func (c *Config) SectionFor(name string) (string, bool) {
 	}
 	for _, k := range keys {
 		for _, n := range cands {
-			if ok, _ := path.Match(strings.ToLower(k), strings.ToLower(n)); ok {
+			if MatchModel(k, n) {
 				return k, true
 			}
 		}
@@ -409,4 +408,94 @@ func (e Effective) String() string {
 	w("flash_attention", e.FlashAttention.V, e.FlashAttention.Src)
 	w("kv_save", strconv.FormatBool(e.KVSave.V), e.KVSave.Src)
 	return b.String()
+}
+
+// MatchModel reports whether a models key pattern fits a model name, case-insensitively, over the whole name with its
+// registry, namespace and tag ("hf.co/user/repo-GGUF:Q8_0"): "*" stands for any run of characters, "/" and ":" included,
+// "?" for one character, "[...]" for one of a set ("[!...]" or "[^...]": none of it). A key without these is no pattern.
+func MatchModel(pattern, name string) bool {
+	p, n := []rune(strings.ToLower(pattern)), []rune(strings.ToLower(name))
+	// iterative glob with one backtrack point per "*"
+	pi, ni, star, mark := 0, 0, -1, 0
+	for ni < len(n) {
+		if pi < len(p) {
+			switch p[pi] {
+			case '*':
+				star, mark = pi, ni
+				pi++
+				continue
+			case '?':
+				pi++
+				ni++
+				continue
+			case '[':
+				if end, ok := matchClass(p, pi, n[ni]); end > 0 {
+					if ok {
+						pi = end
+						ni++
+						continue
+					}
+				} else if n[ni] == '[' { // no closing ']': a literal '['
+					pi++
+					ni++
+					continue
+				}
+			default:
+				if p[pi] == n[ni] {
+					pi++
+					ni++
+					continue
+				}
+			}
+		}
+		if star < 0 {
+			return false
+		}
+		mark++
+		pi, ni = star+1, mark
+	}
+	for pi < len(p) && p[pi] == '*' {
+		pi++
+	}
+	return pi == len(p)
+}
+
+// matchClass matches c against the class that starts at p[i] ('['); end is the index after its ']' (0: no ']').
+func matchClass(p []rune, i int, c rune) (end int, ok bool) {
+	j := i + 1
+	neg := j < len(p) && (p[j] == '!' || p[j] == '^')
+	if neg {
+		j++
+	}
+	first := true
+	for ; j < len(p); j++ {
+		if p[j] == ']' && !first {
+			return j + 1, ok != neg
+		}
+		first = false
+		if j+2 < len(p) && p[j+1] == '-' && p[j+2] != ']' {
+			if p[j] <= c && c <= p[j+2] {
+				ok = true
+			}
+			j += 2
+			continue
+		}
+		if p[j] == c {
+			ok = true
+		}
+	}
+	return 0, false
+}
+
+// SectionMiss describes, for the log, why no models section fits a model: the names tried and the patterns of the file.
+func (c *Config) SectionMiss(name string) string {
+	var pats []string
+	if c != nil {
+		for _, k := range c.modelOrder {
+			if strings.ContainsAny(k, "*?[") {
+				pats = append(pats, k)
+			}
+		}
+	}
+	return fmt.Sprintf("names tried %q, patterns %q", nameCandidates(name), pats)
 }

@@ -91,6 +91,8 @@ type LlamaServerConfig struct {
 	KVCacheType  string
 	// the other GPUs a model that moves between GPUs in process loads the backends for (not placed on them)
 	ExtraDevices []ml.DeviceInfo
+	// the model's config section sets max_context: it may go above the model's n_ctx_train (else it is capped)
+	AllowCtxAboveTrain bool
 }
 
 // IsLlamaCPP reports whether the server is backed by the llama.cpp
@@ -116,7 +118,10 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 
 	// Verify the requested context size is <= the model training size
 	trainCtx := f.KV().ContextLength()
-	if opts.NumCtx > int(trainCtx) && trainCtx > 0 {
+	if opts.NumCtx > int(trainCtx) && trainCtx > 0 && config.AllowCtxAboveTrain {
+		// dual-buffer fork: the model's config section asks for it (DECISIONS 136)
+		slog.Info("context size above the model's training size, as the model's config section asks", "num_ctx", opts.NumCtx, "n_ctx_train", trainCtx)
+	} else if opts.NumCtx > int(trainCtx) && trainCtx > 0 {
 		slog.Warn("requested context size too large for model", "num_ctx", opts.NumCtx, "n_ctx_train", trainCtx)
 		opts.NumCtx = int(trainCtx)
 	}

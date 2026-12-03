@@ -20,6 +20,7 @@ import (
 	"github.com/ollama/ollama/discover"
 	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/format"
+	"github.com/ollama/ollama/fs/gguf"
 	"github.com/ollama/ollama/llm"
 	"github.com/ollama/ollama/ml"
 	"github.com/ollama/ollama/multimodel"
@@ -390,10 +391,47 @@ func (s *Scheduler) dualbufServerConfig(req *LlmRequest, config *llm.LlamaServer
 			config.ExtraEnv["LLAMA_ARG_SLOT_SAVE_PATH"] = dir
 		}
 	}
-	slog.Info("dualbuf effective settings", "model", db.eff.Model, "section", db.eff.Section, "placement", db.placement, "settings", db.eff.String())
+	section := db.eff.Section
+	if section == "" {
+		// no models section fits: only the default section applies; said plainly, with what was tried (DECISIONS 136)
+		section = "none (default only)"
+		slog.Warn("dualbuf: no models section of the config fits the model, only the default section applies", "model", db.eff.Model,
+			"tried", db.cfg.SectionMiss(db.eff.Model))
+	}
+	config.AllowCtxAboveTrain = dualbufContextExplicit(db)
+	slog.Info("dualbuf effective settings", "model", db.eff.Model, "section", section, "placement", db.placement, "settings", db.eff.String())
 	for _, n := range db.launch.Notes {
 		slog.Warn("dualbuf setting", "model", db.eff.Model, "note", n)
 	}
+}
+
+// dualbufContextExplicit: the model's own section of the config sets max_context; then it may go above the model's
+// n_ctx_train (the config asks for it), every other source (env, default section, Modelfile, Ollama's default) is capped.
+func dualbufContextExplicit(db *dualbufLoad) bool {
+	return db != nil && strings.HasPrefix(db.eff.MaxContext.Src, "model:")
+}
+
+// dualbufCapContext keeps the context of a load within the model's n_ctx_train (GGUF context_length) unless its config
+// section asks for more (DECISIONS 136): the request's options, the memory estimate, the runner's options and the effective
+// settings line show the capped value. Called by load once the model's metadata is read.
+func dualbufCapContext(req *LlmRequest, f *gguf.Model) {
+	db := req.model.dualbuf
+	if db == nil || db.cfg == nil {
+		return
+	}
+	train := modelTrainContext(f)
+	if train <= 0 || req.opts.NumCtx <= train {
+		return
+	}
+	if dualbufContextExplicit(db) {
+		slog.Info("dualbuf: the context is above the model's n_ctx_train, as its config section asks", "model", dualbufModelName(req.model),
+			"num_ctx", req.opts.NumCtx, "n_ctx_train", train, "section", db.eff.Section)
+		return
+	}
+	slog.Info("dualbuf: the context is capped at the model's n_ctx_train", "model", dualbufModelName(req.model), "num_ctx", req.opts.NumCtx,
+		"n_ctx_train", train, "from", db.eff.MaxContext.Src)
+	req.opts.NumCtx = train
+	db.eff.MaxContext.V, db.eff.MaxContext.Src = train, "n_ctx_train"
 }
 
 func dualbufKVType(m *Model) string {

@@ -299,7 +299,7 @@ func TestDualbufPatchVmmRocm10Path(t *testing.T) {
 			t.Fatalf("patch 003: the HIP VMM path by the runtime version is missing (%q)", s)
 		}
 	}
-	if !strings.Contains(patch003Hunk(t, "src/llama-kv-cache.cpp"), "device layers without a growable (VMM) K/V buffer, their K/V grows by copy") {
+	if !strings.Contains(patch003Hunk(t, "src/llama-kv-cache.cpp"), "cannot grow in place, it grows by copy: %s") {
 		t.Fatal("patch 003: a K/V that grows by copy is not a WARN")
 	}
 }
@@ -383,7 +383,7 @@ func TestDualbufPatchAllOrNothing(t *testing.T) {
 		}
 	}
 	kv := patch003Hunk(t, "src/llama-kv-cache.cpp")
-	for _, s := range []string{"const bool atomic = !relayout_target.empty();", "no copy fallback for a park, unpark or move", "prepared[ikv] = prepare(ikv);"} {
+	for _, s := range []string{"const bool atomic = !relayout_target.empty();", "no copy fallback for a park, unpark, move or flex move", "prepared[ikv] = prepare(ikv);"} {
 		if !strings.Contains(kv, s) {
 			t.Fatalf("patch 003: the all-or-nothing K/V relayout is missing (%q)", s)
 		}
@@ -467,5 +467,22 @@ func TestDualbufVRAMMeasured(t *testing.T) {
 	}
 	if total, vram := s.MemorySize(); vram != 1329<<20 || total != 20<<30 {
 		t.Fatalf("no kernel count: total %d MiB vram %d MiB", total>>20, vram>>20)
+	}
+}
+
+// DECISIONS 136 (fork 58): every layer's K/V grows in place (a whole flex layer its own VMM arena, a host K/V a
+// reservation for the max size), flex_move goes through relayout, a layer that cannot grow in place gets a WARN
+func TestDualbufPatchKVGrowsInPlace(t *testing.T) {
+	kv := patch003Hunk(t, "src/llama-kv-cache.cpp")
+	for _, s := range []string{
+		"key_of[ikv] = { buft_of[ikv], is_flex(ikv) ? ikv : SIZE_MAX };",
+		"ggml_backend_buft_alloc_buffer(buft_cpu, max_bytes)",
+		"relayout_targets_only = true;",
+		"cannot grow in place, it grows by copy: %s",
+		"growth in place: %zu/%zu layers",
+	} {
+		if !strings.Contains(kv, s) {
+			t.Fatalf("patch 003: the in-place K/V growth is missing (%q)", s)
+		}
 	}
 }

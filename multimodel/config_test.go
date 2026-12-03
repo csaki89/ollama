@@ -451,3 +451,43 @@ func TestExampleFileParses(t *testing.T) {
 		t.Fatalf("example: %+v", c)
 	}
 }
+
+// a pattern fits the whole name with its registry, namespace and tag: "*" goes over "/" and ":" (DECISIONS 136)
+func TestMatchModel(t *testing.T) {
+	cases := []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"*harrier*", "hf.co/mradermacher/harrier-oss-v1-0.6b-GGUF:Q8_0", true},
+		{"*HARRIER*", "hf.co/mradermacher/harrier-oss-v1-0.6b-GGUF:Q8_0", true},
+		{"hf.co/*:q8_0", "hf.co/mradermacher/harrier-oss-v1-0.6b-GGUF:Q8_0", true},
+		{"hf.co/*/*-gguf:*", "hf.co/user/model-GGUF:Q4_K_M", true},
+		{"*harrier", "hf.co/mradermacher/harrier-oss-v1-0.6b-GGUF:Q8_0", false},
+		{"qwen3*", "qwen3-coder:30b", true},
+		{"qwen3-embedding:*", "qwen3-embedding:4b", true},
+		{"qwen3-embedding:*", "qwen3-coder:30b", false},
+		{"qwen?:latest", "qwen3:latest", true},
+		{"qwen[23]:*", "qwen2:7b", true},
+		{"qwen[!23]:*", "qwen2:7b", false},
+		{"qwen[a-c]*", "qwenb", true},
+		{"*", "anything/at:all", true},
+		{"a*b*c", "aXXbYYc", true},
+		{"a*b*c", "aXXbYY", false},
+		{"[unclosed*", "[unclosed-model", true},
+	}
+	for _, c := range cases {
+		if got := MatchModel(c.pattern, c.name); got != c.want {
+			t.Errorf("%q ~ %q: got %v want %v", c.pattern, c.name, got, c.want)
+		}
+	}
+	cfg := mustParse(t, "default: {}\nmodels:\n  \"*harrier*\":\n    threads: 2\n")
+	if got, ok := cfg.SectionFor("hf.co/mradermacher/harrier-oss-v1-0.6b-GGUF:Q8_0"); !ok || got != "*harrier*" {
+		t.Fatalf("section for the hf.co name: %q %v", got, ok)
+	}
+	if e := cfg.Resolve("hf.co/mradermacher/harrier-oss-v1-0.6b-GGUF:Q8_0", nil, nil, nil, nil); e.Section != "*harrier*" || e.Threads.V != 2 {
+		t.Fatalf("resolve: %+v", e)
+	}
+	if miss := cfg.SectionMiss("llama3"); !strings.Contains(miss, "llama3:latest") || !strings.Contains(miss, "*harrier*") {
+		t.Fatalf("miss: %s", miss)
+	}
+}
