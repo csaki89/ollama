@@ -417,3 +417,40 @@ func TestCoordStartsOnEvents(t *testing.T) {
 	gb.Release()
 	g0.Release()
 }
+
+// a failed move: the request is served where its model stayed; the place goes there (also above max_running), the old
+// device frees up for its waiters, a CPU place the request holds stays (DECISIONS 135)
+func TestGrantRetarget(t *testing.T) {
+	c := NewCoordinator(one("gpu0", "gpu1", "cpu"))
+	var released []string
+	c.SetOnRelease(func(d []string) { released = append(released, d...) })
+	g := mustAcquire(t, c, Request{Model: "a", Devices: []string{"gpu0", "gpu1", "cpu"}, OnBusy: OnBusyWait, WaitTimeout: time.Duration(math.MaxInt64)})
+	if g.Device != "gpu0" {
+		t.Fatalf("place %s", g.Device)
+	}
+	if err := g.Also(context.Background(), "cpu"); err != nil {
+		t.Fatal(err)
+	}
+	// another model works on gpu1 already
+	other := mustAcquire(t, c, Request{Model: "b", Devices: []string{"gpu1"}, OnBusy: OnBusyWait})
+	// a request for gpu0 waits behind a
+	ch := acquireAsync(c, context.Background(), Request{Model: "c", Devices: []string{"gpu0"}, OnBusy: OnBusyWait})
+	waitQueued(t, c, 1)
+	g.Retarget("gpu1")
+	// gpu0 went to the waiting request c at once
+	if g.Device != "gpu1" || g.Tier != 1 || c.Running("gpu1") != 2 || c.Running("gpu0") != 1 || c.Running("cpu") != 1 {
+		t.Fatalf("retarget: %s tier %d running gpu0 %d gpu1 %d cpu %d", g.Device, g.Tier, c.Running("gpu0"), c.Running("gpu1"), c.Running("cpu"))
+	}
+	got(t, ch, "gpu0").Release()
+	g.Release()
+	other.Release()
+	if c.Running("gpu0") != 0 || c.Running("gpu1") != 0 || c.Running("cpu") != 0 || c.Active("a") {
+		t.Fatalf("released: gpu0 %d gpu1 %d cpu %d", c.Running("gpu0"), c.Running("gpu1"), c.Running("cpu"))
+	}
+	if len(released) == 0 || released[0] != "gpu0" {
+		t.Fatalf("the old device's waiters were told: %v", released)
+	}
+	// nil and same device: nothing
+	var none *Grant
+	none.Retarget("gpu0")
+}

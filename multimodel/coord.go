@@ -91,6 +91,7 @@ type Grant struct {
 	c      *Coordinator
 	key    string
 	held   []string
+	tiers  []string // the model's list (Retarget)
 	once   sync.Once
 }
 
@@ -164,7 +165,7 @@ func (c *Coordinator) waitingLocked(w *waiter) bool {
 
 func (c *Coordinator) grant(r Request, w *waiter) *Grant {
 	tier := slices.Index(w.tiers, w.got)
-	g := &Grant{Device: w.got, Tier: tier, Waited: c.now().Sub(w.start), c: c, key: w.key, held: w.held}
+	g := &Grant{Device: w.got, Tier: tier, Waited: c.now().Sub(w.start), c: c, key: w.key, held: w.held, tiers: w.tiers}
 	switch {
 	case tier > 0:
 		g.Reason = "next"
@@ -205,6 +206,38 @@ func (g *Grant) Also(ctx context.Context, device string) error {
 	g.held = append(g.held, w.held...)
 	c.mu.Unlock()
 	return nil
+}
+
+// Retarget moves the granted place to another device: the request is served there after all (an in-process move of its
+// model failed and was rolled back, the model stays where it is: docs/DECISIONS.md 135). It may go above that device's
+// max_running (the model is there already); the old device's waiters may go.
+func (g *Grant) Retarget(device string) {
+	if g == nil || g.c == nil || device == "" || device == g.Device {
+		return
+	}
+	c := g.c
+	c.mu.Lock()
+	old := g.Device
+	if i := slices.Index(g.held, old); i >= 0 {
+		c.running[old]--
+		if slices.Contains(g.held, device) {
+			g.held = slices.Delete(g.held, i, i+1)
+		} else {
+			c.running[device]++
+			g.held[i] = device
+		}
+	}
+	g.Device = device
+	if t := slices.Index(g.tiers, device); t >= 0 {
+		g.Tier = t
+	}
+	c.dispatchLocked()
+	onRelease := c.onRelease
+	c.mu.Unlock()
+	slog.Info("dualbuf placement", "model", g.key, "device", device, "reason", "stays", "from", old)
+	if onRelease != nil {
+		onRelease([]string{old})
+	}
 }
 
 // Release gives the places back (once).

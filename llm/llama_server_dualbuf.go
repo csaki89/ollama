@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ollama/ollama/ml"
+	"github.com/ollama/ollama/multimodel"
 )
 
 // Dual-buffer fork (multimodel): per model llama-server settings and what the scheduler reads back.
@@ -329,11 +330,24 @@ func (s *llamaServerRunner) parkAction(ctx context.Context, park bool) (time.Dur
 	if park {
 		path = "park"
 	}
-	var vram uint64
+	var vram, measuredBefore uint64
+	measured := false
 	if park {
 		s.memoryMu.RLock()
 		vram = s.memGPU
 		s.memoryMu.RUnlock()
+		measuredBefore, measured = s.dualbufActiveMeasured()
+	}
+	if park && measured {
+		// what the park frees on the device as the kernel counts it (what the unpark needs back), not the logged figure
+		// (DECISIONS 135); the runtime's own memory that stays while parked counts in the device's use, not here
+		defer func() {
+			if after, ok := s.dualbufActiveMeasured(); ok && s.Parked() {
+				s.memoryMu.Lock()
+				s.dualbufPark.vram = measuredBefore - min(after, measuredBefore)
+				s.memoryMu.Unlock()
+			}
+		}()
 	}
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/%s", s.port, path), nil)
@@ -546,4 +560,83 @@ func dualbufROCmQueueCap(model string, devices []ml.DeviceInfo, env map[string]s
 	env[dualbufHWQueuesEnv] = "1"
 	slog.Info("dualbuf: one hardware queue per runner on its ROCm device (the queues of all runners of a card must fit its KFD hardware queues)",
 		"model", model, dualbufHWQueuesEnv, "1")
+}
+
+// the device memory of a runner as the kernel counts it (docs/DECISIONS.md 135): the scheduler, the free memory it books
+// and /api/ps use the larger of the runner's own figure (its load log, the zones lines) and the kernel's count of the
+// process on that card (KFD, DRM fdinfo), parked or not; the runner's figure alone where the kernel has none
+
+// dualbufProcessVRAM is the kernel's count of a process's memory on a card (a test replaces it).
+var dualbufProcessVRAM = multimodel.ProcessDeviceMemory
+
+// dualbufDevices are the GPUs the runner process holds memory on: its device (after a move, the new one) and the other
+// GPUs of its list it loaded the backends of; each once.
+func (s *llamaServerRunner) dualbufDevices() []ml.DeviceInfo {
+	s.memoryMu.RLock()
+	defer s.memoryMu.RUnlock()
+	out := slices.Clone(s.gpus)
+	for _, list := range [][]ml.DeviceInfo{s.launch.gpus, s.launch.config.ExtraDevices} {
+		for _, d := range list {
+			if !slices.ContainsFunc(out, func(x ml.DeviceInfo) bool { return x.DeviceID == d.DeviceID }) {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+// dualbufDeviceUsed is the runner's memory on one of its devices: the larger of its own figure and the kernel's count.
+func (s *llamaServerRunner) dualbufDeviceUsed(d ml.DeviceInfo) uint64 {
+	s.memoryMu.RLock()
+	own := s.vramByDevice[d.Name]
+	s.memoryMu.RUnlock()
+	if d.PCIID == "" {
+		return own
+	}
+	if v, _, ok := dualbufProcessVRAM(s.Pid(), d.PCIID); ok && v > own {
+		return v
+	}
+	return own
+}
+
+// dualbufVRAMExtra is the device memory of the runner (all its devices) that only the kernel's count shows (/api/ps).
+func (s *llamaServerRunner) dualbufVRAMExtra() uint64 {
+	var extra uint64
+	for _, d := range s.dualbufDevices() {
+		used := s.dualbufDeviceUsed(d)
+		s.memoryMu.RLock()
+		own := s.vramByDevice[d.Name]
+		s.memoryMu.RUnlock()
+		extra += used - min(used, own)
+	}
+	return extra
+}
+
+// dualbufActiveUsed is the runner's memory on the device it is placed on (or parked from).
+func (s *llamaServerRunner) dualbufActiveUsed() uint64 {
+	s.memoryMu.RLock()
+	gpus := slices.Clone(s.gpus)
+	s.memoryMu.RUnlock()
+	var sum uint64
+	for _, d := range gpus {
+		sum += s.dualbufDeviceUsed(d)
+	}
+	return sum
+}
+
+// dualbufActiveMeasured is the kernel's count of the runner's memory on the device it is placed on (or parked from); ok
+// only when the kernel counts every such device.
+func (s *llamaServerRunner) dualbufActiveMeasured() (uint64, bool) {
+	s.memoryMu.RLock()
+	gpus := slices.Clone(s.gpus)
+	s.memoryMu.RUnlock()
+	var sum uint64
+	for _, d := range gpus {
+		v, _, ok := dualbufProcessVRAM(s.Pid(), d.PCIID)
+		if d.PCIID == "" || !ok {
+			return 0, false
+		}
+		sum += v
+	}
+	return sum, len(gpus) > 0
 }

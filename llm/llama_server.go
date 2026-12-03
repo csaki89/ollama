@@ -2799,13 +2799,19 @@ func (s *llamaServerRunner) GetDeviceInfos(ctx context.Context) []ml.DeviceInfo 
 	if len(s.gpus) == 0 {
 		return nil
 	}
+	// dual-buffer fork: the kernel's count where it is larger (DECISIONS 135); read before the lock (it reads files)
+	devices := s.dualbufDevices()
+	used := make(map[ml.DeviceID]uint64, len(devices))
+	for _, d := range devices {
+		used[d.DeviceID] = s.dualbufDeviceUsed(d)
+	}
 	s.memoryMu.RLock()
 	defer s.memoryMu.RUnlock()
 
 	infos := make([]ml.DeviceInfo, len(s.gpus))
 	for i, gpu := range s.gpus {
 		infos[i] = gpu
-		used := s.vramByDevice[gpu.Name]
+		used := used[gpu.DeviceID]
 
 		// Our accounting: total minus what we allocated
 		var accountedFree uint64
@@ -2861,6 +2867,12 @@ func (s *llamaServerRunner) MemorySize() (total, vram uint64) {
 		}
 		if totalLayers > 0 && gpuLayers >= totalLayers && gpuLayerOverflow == 0 {
 			total = vram
+		}
+		// dual-buffer fork: the device memory the kernel counts for the process beyond the logged figure (DECISIONS 135)
+		if len(s.gpus) > 0 {
+			extra := s.dualbufVRAMExtra()
+			total += extra
+			vram += extra
 		}
 		return total, vram
 	}
@@ -3057,15 +3069,14 @@ func (w *memoryParsingWriter) updateRunnerMemoryLocked() {
 // The values are parsed from llama-server's buffer size log output during model load
 // (model tensors + KV cache + compute buffers).
 func (s *llamaServerRunner) VRAMByGPU(id ml.DeviceID) uint64 {
-	s.memoryMu.RLock()
-	defer s.memoryMu.RUnlock()
-
 	// Map DeviceID to the log device name used by llama-server.
 	// Discovery stores the device name (e.g., "CUDA0", "ROCm0", "MTL0") from
 	// --list-devices stdout, which matches the buffer log prefix.
-	for _, gpu := range s.gpus {
+	// dual-buffer fork: every GPU the process holds memory on (also the other GPUs of its list), the larger of the logged
+	// figure and the kernel's count of the process there (DECISIONS 135)
+	for _, gpu := range s.dualbufDevices() {
 		if gpu.DeviceID == id {
-			return s.vramByDevice[gpu.Name]
+			return s.dualbufDeviceUsed(gpu)
 		}
 	}
 	return 0

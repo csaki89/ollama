@@ -20,6 +20,9 @@ type moveLlm struct {
 	parked  bool
 	moved   []ml.DeviceInfo
 	failing bool
+	// unparkFail: the unpark fails and is rolled back (it stays parked); exited: the runner process ended
+	unparkFail bool
+	exited     bool
 }
 
 func (m *moveLlm) CanPark() bool      { return m.canPark }
@@ -31,7 +34,12 @@ func (m *moveLlm) Park(context.Context) (time.Duration, error) {
 	return time.Millisecond, nil
 }
 
+func (m *moveLlm) HasExited() bool { return m.exited }
+
 func (m *moveLlm) Unpark(context.Context) (time.Duration, error) {
+	if m.unparkFail {
+		return 0, errors.New("unpark: the K/V did not fit the device")
+	}
 	m.parked = false
 	return time.Millisecond, nil
 }
@@ -122,13 +130,49 @@ func TestDualbufMoveNotPossible(t *testing.T) {
 	if v, wait := s.dualbufUnparkFor(context.Background(), requestOn(cfg, "gpu1"), r, false); v != r || !wait {
 		t.Fatalf("no copies: %v %v", v, wait)
 	}
-	// the move fails: a reload too
+	// the move fails and the runner rolled it back (DECISIONS 135): no reload, the model stays on gpu0 with its K/V and the
+	// request is served there, its place follows
 	r2 := movableRunner(s, cfg, "gpu0", &moveLlm{canPark: true, failing: true})
-	if v, wait := s.dualbufUnparkFor(context.Background(), requestOn(cfg, "gpu1"), r2, false); v != r2 || !wait {
+	req := requestOn(cfg, "gpu1")
+	g, err := s.dualbuf.Coord.Acquire(context.Background(), multimodel.Request{Model: "big:latest", Key: r2.modelKey, Devices: []string{"gpu1"}, OnBusy: multimodel.OnBusyWait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.model.dualbuf.grant = g
+	if v, wait := s.dualbufUnparkFor(context.Background(), req, r2, false); v != nil || wait {
 		t.Fatalf("failed move: %v %v", v, wait)
 	}
-	if r2.model.Load().dualbuf.placement != "gpu0" {
-		t.Fatal("a failed move keeps the placement")
+	if r2.model.Load().dualbuf.placement != "gpu0" || req.model.dualbuf.placement != "gpu0" || dualbufNeedsChange(r2, req) {
+		t.Fatalf("a failed move keeps the placement, the request follows: runner %s request %s", r2.model.Load().dualbuf.placement, req.model.dualbuf.placement)
+	}
+	if g.Device != "gpu0" || s.dualbuf.Coord.Running("gpu0") != 1 || s.dualbuf.Coord.Running("gpu1") != 0 {
+		t.Fatalf("the place follows: %s gpu0 %d gpu1 %d", g.Device, s.dualbuf.Coord.Running("gpu0"), s.dualbuf.Coord.Running("gpu1"))
+	}
+	g.Release()
+	// parked before the failed move: parked on gpu0 still, the unpark there comes next
+	r3 := movableRunner(s, cfg, "gpu0", &moveLlm{canPark: true, failing: true, parked: true})
+	req = requestOn(cfg, "gpu1")
+	if v, wait := s.dualbufUnparkFor(context.Background(), req, r3, false); v != nil || !wait || req.dualbufDeferred || !dualbufNeedsUnpark(r3, req) {
+		t.Fatalf("failed move of a parked model: %v %v", v, wait)
+	}
+	// the runner process ended in the move: loaded again
+	r4 := movableRunner(s, cfg, "gpu0", &moveLlm{canPark: true, failing: true, exited: true})
+	if v, wait := s.dualbufUnparkFor(context.Background(), requestOn(cfg, "gpu1"), r4, false); v != r4 || !wait {
+		t.Fatalf("ended in the move: %v %v", v, wait)
+	}
+}
+
+// a failed unpark is rolled back in the runner: it stays parked with its K/V and serves the request on the CPU, no reload
+func TestDualbufUnparkFails(t *testing.T) {
+	s, cfg := moveSched(t)
+	llama := &moveLlm{canPark: true, parked: true, unparkFail: true}
+	r := movableRunner(s, cfg, "gpu0", llama)
+	req := requestOn(cfg, "gpu0")
+	if v, wait := s.dualbufUnparkFor(context.Background(), req, r, false); v != nil || wait {
+		t.Fatalf("failed unpark: %v %v", v, wait)
+	}
+	if !llama.parked || !req.model.dualbuf.viaParked || dualbufNeedsChange(r, req) {
+		t.Fatal("the request runs on the parked instance")
 	}
 }
 

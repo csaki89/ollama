@@ -267,7 +267,7 @@ func TestDualbufPatchUnparkWithinBudget(t *testing.T) {
 	ctx := patch003Hunk(t, "src/llama-context.cpp")
 	for _, s := range []string{
 		"+        by_budget = zones_kv_init > 0 && !model.flex_order().empty();",
-		"+        ok = model.park_move(true, &w_bytes, park_from_file, !by_budget);",
+		"+        ok = model.park_move(true, &w_bytes, park_from_file, !by_budget) && !park_test_fail(\"weights\");",
 		"+        const int n_back = zones_put_back();",
 		"flex steps back %d of %d",
 	} {
@@ -366,6 +366,38 @@ func TestDualbufPatchStateCheckAndRunlist(t *testing.T) {
 	}
 }
 
+// DECISIONS 135 (fork 57): the unpark and the move are all or nothing, the K/V of a park/unpark/move has no copy fallback,
+// the device memory is logged after the load; the server parses the zones line it relies on
+func TestDualbufPatchAllOrNothing(t *testing.T) {
+	ctx := patch003Hunk(t, "src/llama-context.cpp")
+	for _, s := range []string{
+		"size_t llama_context::move_need() const",
+		"the unpark failed: %s; rolled back: the model stays parked",
+		"rolled back: the model is on %s again",
+		"const char * llama_move_device_error(const llama_context * ctx)",
+		"zones_log_state(\"loaded\");",
+		"LLAMA_PARK_TEST_FAIL",
+	} {
+		if !strings.Contains(ctx, s) {
+			t.Fatalf("patch 003: the all-or-nothing unpark/move is missing (%q)", s)
+		}
+	}
+	kv := patch003Hunk(t, "src/llama-kv-cache.cpp")
+	for _, s := range []string{"const bool atomic = !relayout_target.empty();", "no copy fallback for a park, unpark or move", "prepared[ikv] = prepare(ikv);"} {
+		if !strings.Contains(kv, s) {
+			t.Fatalf("patch 003: the all-or-nothing K/V relayout is missing (%q)", s)
+		}
+	}
+	if !strings.Contains(patch003Hunk(t, "tools/server/server-context.cpp"), "llama_move_device_error(ctx_tgt)") {
+		t.Fatal("patch 003: the /move answer does not give the reason")
+	}
+	s := &llamaServerRunner{}
+	line := []byte("llama_context: zones_log_state: zones_state (loaded): weights GPU 8801 MiB (51%), CPU 8400 MiB; flex 0/0 layers on the GPU; KV 4096 cells (0 used, 114 MiB on the device); device free: booked -, driver 1200, sysfs 1250 MiB (budget - MiB, margin 512 MiB)\n")
+	if !s.parseZonesStateLocked(line) || s.dualbufZones.weights != 8801<<20 || s.dualbufZones.kv != 114<<20 {
+		t.Fatalf("the zones line after the load: %+v", s.dualbufZones)
+	}
+}
+
 // DECISIONS 134: a ROCm runner gets one hardware queue unless the model's or the server's env sets the cap
 func TestDualbufROCmQueueCap(t *testing.T) {
 	rocm := []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "ROCm"}}}
@@ -392,5 +424,48 @@ func TestDualbufROCmQueueCap(t *testing.T) {
 	dualbufROCmQueueCap("m", rocm, env)
 	if _, ok := env[dualbufHWQueuesEnv]; ok {
 		t.Fatal("the server's cap was overridden")
+	}
+}
+
+// the device memory of a runner: the kernel's count of the process where it is larger than the logged figure (the groups a
+// model put on the device after its load), on its device and on the other GPUs of its list; the logged figure without it
+// (DECISIONS 135)
+func TestDualbufVRAMMeasured(t *testing.T) {
+	old := dualbufProcessVRAM
+	t.Cleanup(func() { dualbufProcessVRAM = old })
+	rocm := ml.DeviceInfo{DeviceID: ml.DeviceID{ID: "0", Library: "ROCm"}, Name: "ROCm0", PCIID: "0000:aa:00.0", TotalMemory: 10 << 30}
+	vk := ml.DeviceInfo{DeviceID: ml.DeviceID{ID: "1", Library: "Vulkan"}, Name: "Vulkan0", PCIID: "0000:bb:00.0", TotalMemory: 2 << 30}
+	s := &llamaServerRunner{gpus: []ml.DeviceInfo{rocm}, vramByDevice: map[string]uint64{"ROCm0": 1329 << 20}, memTotal: 20 << 30, memGPU: 1329 << 20}
+	s.launch.config.ExtraDevices = []ml.DeviceInfo{vk}
+	measured := map[string]uint64{"0000:aa:00.0": 8801 << 20, "0000:bb:00.0": 157 << 20}
+	dualbufProcessVRAM = func(pid int, pci string) (uint64, string, bool) {
+		v, ok := measured[pci]
+		return v, "test", ok
+	}
+	if got := s.VRAMByGPU(rocm.DeviceID); got != 8801<<20 {
+		t.Fatalf("its device: %d MiB", got>>20)
+	}
+	if got := s.VRAMByGPU(vk.DeviceID); got != 157<<20 {
+		t.Fatalf("the other GPU of its list: %d MiB", got>>20)
+	}
+	if infos := s.GetDeviceInfos(t.Context()); len(infos) != 1 || infos[0].FreeMemory != 10<<30-8801<<20 {
+		t.Fatalf("free memory %+v", infos)
+	}
+	if total, vram := s.MemorySize(); vram != (8801+157)<<20 || total != 20<<30+(8801-1329+157)<<20 {
+		t.Fatalf("memory size total %d MiB vram %d MiB", total>>20, vram>>20)
+	}
+	// the logged figure is larger: it stays
+	measured["0000:aa:00.0"] = 100 << 20
+	if got := s.VRAMByGPU(rocm.DeviceID); got != 1329<<20 {
+		t.Fatalf("logged figure larger: %d MiB", got>>20)
+	}
+	// no kernel count: the logged figure
+	delete(measured, "0000:aa:00.0")
+	delete(measured, "0000:bb:00.0")
+	if got := s.VRAMByGPU(rocm.DeviceID); got != 1329<<20 {
+		t.Fatalf("no kernel count: %d MiB", got>>20)
+	}
+	if total, vram := s.MemorySize(); vram != 1329<<20 || total != 20<<30 {
+		t.Fatalf("no kernel count: total %d MiB vram %d MiB", total>>20, vram>>20)
 	}
 }

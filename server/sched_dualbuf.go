@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -36,6 +37,8 @@ type dualbufLoad struct {
 	viaParked   bool     // a CPU request served by the parked GPU instance of the model (no unpark, no CPU instance)
 	// the other GPUs of the list a model that moves in process loads the backends for (set at the placement)
 	extraGPUs []ml.DeviceInfo
+	// the request's place: it follows the model when an in-process change fails and the model stays where it is
+	grant *multimodel.Grant
 }
 
 // movesInProcess: a GPU placement whose list has another tier: the tier changes run in the process (park to the CPU,
@@ -163,6 +166,7 @@ func (s *Scheduler) dualbufPrepare(ctx context.Context, m *Model, requestOpts ma
 				return nil, nil, nil, err
 			}
 			grant = g
+			db.grant = g
 			db.placement = g.Device
 			db.firstDevice = devices[0]
 			db.tiers = devices
@@ -255,6 +259,30 @@ func (s *Scheduler) dualbufDeviceShortLocked(req *LlmRequest, gpus []ml.DeviceIn
 	}
 	return false
 }
+
+// dualbufCardFree: with a config the free memory of a card is at most what its kernel driver counts free (every process and
+// the driver itself: amdgpu sysfs), not only its total minus the runners' figures, nor a discovery value from before the
+// last change (DECISIONS 135). Nothing where the driver has no such count.
+func (s *Scheduler) dualbufCardFree(gpus []ml.DeviceInfo) {
+	if s == nil || s.dualbuf == nil || s.dualbuf.Config() == nil {
+		return
+	}
+	for i := range gpus {
+		total, used, ok := dualbufCardVRAM(gpus[i].PCIID)
+		if !ok {
+			continue
+		}
+		free := total - min(used, total)
+		if free < gpus[i].FreeMemory {
+			slog.Info("dualbuf: the card's free memory by its driver", "gpu", gpus[i].ID, "library", gpus[i].Library,
+				"free", format.HumanBytes2(free), "booked_before", format.HumanBytes2(gpus[i].FreeMemory))
+			gpus[i].FreeMemory = free
+		}
+	}
+}
+
+// dualbufCardVRAM is the card's own count (a test replaces it).
+var dualbufCardVRAM = multimodel.CardVRAM
 
 // dualbufPlacementGPUs picks the device the request was placed on from the discovered devices.
 func (s *Scheduler) dualbufPlacementGPUs(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, predicted uint64) ([]ml.DeviceInfo, api.Options) {
@@ -509,18 +537,28 @@ func (s *Scheduler) dualbufRoom(req *LlmRequest, systemInfo ml.SystemInfo, gpus 
 // without holding the other requests. Without a placement (no config, no device list) Ollama chooses.
 func (s *Scheduler) dualbufVictim(req *LlmRequest, anyDevice bool) *runnerRef {
 	if v := req.dualbufVictim; v != nil {
+		// the RAM victim: unloaded (a park keeps its RAM)
 		req.dualbufVictim = nil
+		v.dualbufLeaveFor.Store(0)
 		return v
 	}
 	db := req.model.dualbuf
 	if db == nil || db.placement == "" {
 		return s.findRunnerToUnload()
 	}
+	// anyDevice: the runner count (OLLAMA_MAX_LOADED_MODELS) is full, the victim has to stop holding a device; else the
+	// room on the request's device is short, a lower GPU of the victim's list will do (dualbufLeave)
+	leave := dualbufLeaveRoom
+	if anyDevice {
+		leave = dualbufLeaveCount
+	}
 	if pick := s.dualbufPickVictim(req, true); pick != nil {
+		pick.dualbufLeaveFor.Store(leave)
 		return pick
 	}
 	if anyDevice {
 		if pick := s.dualbufPickVictim(req, false); pick != nil {
+			pick.dualbufLeaveFor.Store(leave)
 			return pick
 		}
 	}
@@ -889,6 +927,132 @@ func (s *Scheduler) dualbufTryPark(r *runnerRef) bool {
 	return true
 }
 
+// why a victim leaves its device (runnerRef.dualbufLeaveFor)
+const (
+	dualbufLeaveRoom  int32 = 1 // another model needs the room on the device: a lower GPU of its list will do
+	dualbufLeaveCount int32 = 2 // OLLAMA_MAX_LOADED_MODELS: it has to stop holding a device (parked)
+)
+
+// dualbufLeave: an idle victim leaves its device by the rule (DECISIONS 135): the card goes to the model that asks for it,
+// and the victim goes down its own list with its K/V, to the highest lower GPU with room (an in-process move), else parked
+// in process (weights and K/V in RAM; it runs on the CPU there when the CPU is on its list). Only when neither is possible
+// it returns false: the scheduler expires it (the process-level park of swap, else the unload), and the log says why. A
+// victim for the RAM (dualbufRoom) is unloaded as before.
+func (s *Scheduler) dualbufLeave(ctx context.Context, r *runnerRef) bool {
+	why := r.dualbufLeaveFor.Swap(0)
+	if why == 0 || s.dualbuf == nil {
+		return s.dualbufTryPark(r)
+	}
+	lm := r.model.Load()
+	if lm == nil || lm.dualbuf == nil || lm.dualbuf.placement == "" || lm.dualbuf.placement == multimodel.DeviceCPU || runnerParked(r) {
+		return s.dualbufTryPark(r)
+	}
+	name := dualbufModelName(lm)
+	list := s.dualbuf.Present(lm.dualbuf.cfg, lm.dualbuf.eff.Devices.V)
+	var tried []string
+	if why == dualbufLeaveRoom {
+		if i := slices.Index(list, lm.dualbuf.placement); i >= 0 {
+			for _, t := range list[i+1:] {
+				if t == multimodel.DeviceCPU {
+					continue
+				}
+				ok, reason := s.dualbufDemoteMove(ctx, r, t)
+				if ok {
+					return true
+				}
+				tried = append(tried, t+": "+reason)
+			}
+		}
+	}
+	// parked in process: the K/V stays with it; a CPU request runs on it there
+	if p, ok := runnerParker(r); ok && p.CanPark() {
+		r.dualbufPark.Store(true)
+		if slices.Contains(list, multimodel.DeviceCPU) {
+			r.dualbufDemoteTo.Store(multimodel.DeviceCPU)
+		} else {
+			r.dualbufDemoteTo.Store("")
+		}
+		if s.dualbufTryPark(r) {
+			return true
+		}
+		tried = append(tried, "in-process park: failed or busy")
+	} else {
+		tried = append(tried, "in-process park: no park copies")
+	}
+	then := "unloaded (the K/V is lost unless kv_save is on)"
+	if r.dualbufPark.Load() && (lm.dualbuf.cfg.SwapEnabled() || r.dualbufForever.Load()) {
+		then = "swapped out (the process ends, its K/V saved to RAM)"
+	}
+	slog.Warn("dualbuf: the model must leave its device and fits none of its other devices", "model", name, "device", lm.dualbuf.placement,
+		"devices", list, "tried", strings.Join(tried, "; "), "then", then)
+	return false
+}
+
+// dualbufDemoteMove moves an idle runner to the lower GPU to of its list in its process (POST /move, the K/V with it) when
+// to has the room for it (the kernel's count of free memory and of the runner's use, the device reserve kept); false and
+// why when it does not, or the move failed (rolled back: the runner is where it was).
+func (s *Scheduler) dualbufDemoteMove(ctx context.Context, r *runnerRef, to string) (bool, string) {
+	lm := r.model.Load()
+	p, ok := runnerParker(r)
+	mv, canMove := r.llama.(mover)
+	if !ok || !canMove || !p.CanPark() || !lm.dualbuf.movesInProcess() {
+		return false, "it cannot move in its process (no park copies)"
+	}
+	d, ok := s.dualbuf.Devices(lm.dualbuf.cfg).ByName[to]
+	if !ok {
+		return false, "not found"
+	}
+	var need uint64
+	for _, id := range r.gpus {
+		need += r.llama.VRAMByGPU(id)
+	}
+	s.loadedMu.Lock()
+	snapshot := make([]ml.FilteredRunnerDiscovery, 0, len(s.loaded))
+	for _, x := range s.loaded {
+		snapshot = append(snapshot, x)
+	}
+	s.loadedMu.Unlock()
+	gpus := s.getGpuFn(ctx, snapshot)
+	s.updateFreeSpace(gpus)
+	target, free, found := d.Info, uint64(0), false
+	for _, g := range gpus {
+		if g.DeviceID == d.Info.DeviceID {
+			target, free, found = g, g.FreeMemory, true
+		}
+	}
+	reserve := dualbufDeviceMargin
+	if mib, ok := lm.dualbuf.cfg.GPUReserveMiB(to); ok {
+		reserve = uint64(mib) << 20
+	}
+	if !found || need+reserve > free {
+		return false, fmt.Sprintf("no room (needs %s + reserve %s, free %s)", format.HumanBytes2(need), format.HumanBytes2(reserve), format.HumanBytes2(free))
+	}
+	r.refMu.Lock()
+	if r.refCount > 0 {
+		r.refMu.Unlock()
+		return false, "busy"
+	}
+	mctx, cancel := context.WithTimeout(context.Background(), dualbufChangeTimeout(need, true))
+	took, err := mv.Move(mctx, target)
+	cancel()
+	r.refMu.Unlock()
+	if err != nil {
+		if r.llama.HasExited() {
+			return false, "the runner ended in the move: " + err.Error()
+		}
+		slog.Warn("dualbuf: the demote move failed and was rolled back, the model stays on its device", "model", dualbufModelName(lm), "to", to, "error", err)
+		return false, "the move failed: " + err.Error()
+	}
+	from := s.dualbufApplyMove(r, to, target)
+	slog.Info("dualbuf: model demoted to a lower GPU of its list in its process (its K/V with it)", "model", dualbufModelName(lm), "from", from, "to", to,
+		"duration", took.Round(time.Millisecond), "vram", format.HumanBytes2(need), "free_there", format.HumanBytes2(free))
+	r.dualbufDemoteTo.Store("")
+	r.dualbufPark.Store(false)
+	// its waiting requests accept that tier now
+	s.dualbuf.Coord.Demote(r.modelKey, to)
+	return true, ""
+}
+
 // mover: a runner that moves its GPU part to another GPU of its process (llama-server POST /move)
 type mover interface {
 	Move(ctx context.Context, to ml.DeviceInfo) (time.Duration, error)
@@ -913,8 +1077,12 @@ func (s *Scheduler) dualbufUnparkFor(ctx context.Context, req *LlmRequest, r *ru
 		slog.Info("dualbuf: the model cannot move in its process (no park copies), it is loaded again on the new device", "model", r.modelPath, "device", req.model.dualbuf.placement)
 		return r, true
 	}
-	need := p.ParkedVRAM()
-	if move && !p.Parked() {
+	// what the model needs on the target: parked, what its park freed; on a device, what it holds there now (the kernel's
+	// count where there is one, DECISIONS 135)
+	var need uint64
+	if p.Parked() {
+		need = p.ParkedVRAM()
+	} else {
 		for _, id := range r.gpus {
 			need += r.llama.VRAMByGPU(id)
 		}
@@ -962,6 +1130,11 @@ func (s *Scheduler) dualbufUnparkFor(ctx context.Context, req *LlmRequest, r *ru
 		// room on the device first: the least recently used idle model there (parked in process when it can)
 		if v := s.dualbufVictimExcept(req, r); v != nil {
 			slog.Info("dualbuf: room for an unpark or a move", "model", r.modelPath, "need", format.HumanBytes2(need), "free", format.HumanBytes2(free), "victim", v.modelPath)
+			if full {
+				v.dualbufLeaveFor.Store(dualbufLeaveCount)
+			} else {
+				v.dualbufLeaveFor.Store(dualbufLeaveRoom)
+			}
 			return v, true
 		}
 		if s.dualbufActiveOn(req, r) {
@@ -982,27 +1155,62 @@ func (s *Scheduler) dualbufUnparkFor(ctx context.Context, req *LlmRequest, r *ru
 	cancel()
 	r.refMu.Unlock()
 	if err != nil {
-		slog.Warn("dualbuf: the in-process change failed, the model is loaded again", "model", r.modelPath, "move", move, "error", err)
-		return r, true
+		if r.llama.HasExited() {
+			slog.Warn("dualbuf: the runner ended in the in-process change, the model is loaded again", "model", r.modelPath, "move", move, "error", err)
+			return r, true
+		}
+		return s.dualbufChangeFailed(req, r, move, err)
 	}
 	if !move {
 		slog.Info("dualbuf: model unparked", "model", r.modelPath, "duration", took.Round(time.Millisecond), "vram", format.HumanBytes2(need))
 		return nil, false
 	}
-	// the runner is on the new device now: its placement and device follow (one instance, no reload)
+	from := s.dualbufApplyMove(r, req.model.dualbuf.placement, target)
+	slog.Info("dualbuf: model moved to another GPU in its process", "model", r.modelPath, "from", from, "to", req.model.dualbuf.placement,
+		"duration", took.Round(time.Millisecond), "vram", format.HumanBytes2(need))
+	return nil, false
+}
+
+// dualbufApplyMove: the runner is on another GPU now (one instance, no reload): its placement and device follow, the loads
+// waiting on the old device try again. It returns the old placement.
+func (s *Scheduler) dualbufApplyMove(r *runnerRef, to string, target ml.DeviceInfo) string {
 	lm := r.model.Load()
 	from := lm.dualbuf.placement
 	moved := *lm
 	db := *lm.dualbuf
-	db.placement = req.model.dualbuf.placement
+	db.placement = to
 	moved.dualbuf = &db
 	r.model.Store(&moved)
 	r.refMu.Lock()
 	r.gpus = []ml.DeviceID{target.DeviceID}
 	r.refMu.Unlock()
-	slog.Info("dualbuf: model moved to another GPU in its process", "model", r.modelPath, "from", from, "to", db.placement,
-		"duration", took.Round(time.Millisecond), "vram", format.HumanBytes2(need))
 	s.dualbufWake(from)
+	return from
+}
+
+// dualbufChangeFailed: an in-process move or unpark failed and the runner rolled it back (all or nothing: the model is where
+// it was, with its K/V; fork DECISIONS 57): no reload, the request is served where the model is and its place follows
+// (DECISIONS 135). After a failed move the model is on its old device (parked there if it was parked: the unpark there comes
+// next, (nil, true)); after a failed unpark it stays parked and the request runs on it on the CPU.
+func (s *Scheduler) dualbufChangeFailed(req *LlmRequest, r *runnerRef, move bool, err error) (*runnerRef, bool) {
+	db := req.model.dualbuf
+	at := ""
+	if lm := r.model.Load(); lm != nil && lm.dualbuf != nil {
+		at = lm.dualbuf.placement
+	}
+	if move {
+		slog.Warn("dualbuf: the move failed and was rolled back, the model stays on its device with its K/V and serves the request there",
+			"model", dualbufModelName(req.model), "on", at, "wanted", db.placement, "parked", runnerParked(r), "error", err)
+		db.grant.Retarget(at)
+		db.placement = at
+		return nil, dualbufNeedsChange(r, req)
+	}
+	slog.Warn("dualbuf: the unpark failed and was rolled back, the model stays parked with its K/V and serves the request on the CPU",
+		"model", dualbufModelName(req.model), "device", at, "error", err)
+	db.viaParked = true
+	if _, ok := db.cfg.Devices[multimodel.DeviceCPU]; ok {
+		db.grant.Retarget(multimodel.DeviceCPU)
+	}
 	return nil, false
 }
 

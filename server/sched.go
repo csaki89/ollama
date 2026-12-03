@@ -411,8 +411,9 @@ func (s *Scheduler) processPending(ctx context.Context) {
 					slog.Debug("runner to expire was nil, retrying")
 					continue
 				}
-				// dual-buffer fork: an idle victim on the device is parked in process, the loop then checks the room again
-				if s.dualbufTryPark(runnerToExpire) {
+				// dual-buffer fork: an idle victim leaves its device the dualbuf way (a lower GPU of its list, else parked in process),
+				// the loop then checks the room again; only when neither is possible it is expired below
+				if s.dualbufLeave(ctx, runnerToExpire) {
 					continue
 				}
 				// Trigger an expiration to unload once it's done
@@ -1436,6 +1437,8 @@ func (s *Scheduler) updateFreeSpace(allGpus []ml.DeviceInfo) {
 			slog.Info("updated VRAM based on existing loaded models", "gpu", allGpus[i].ID, "library", allGpus[i].Library, "total", format.HumanBytes2(allGpus[i].TotalMemory), "available", format.HumanBytes2(allGpus[i].FreeMemory))
 		}
 	}
+	// dual-buffer fork: at most what the card's driver counts free (sched_dualbuf.go, DECISIONS 135)
+	s.dualbufCardFree(allGpus)
 }
 
 // TODO consolidate sched_types.go
@@ -1475,6 +1478,9 @@ type runnerRef struct {
 	dualbufDemoteTo  dualbufString
 	dualbufForever   atomic.Bool
 	dualbufKeepAlive atomic.Int64
+	// dual-buffer fork: why the victim leaves its device (dualbufLeave): for the room on a device it may move to a lower GPU
+	// of its list, for the runner count it parks (0: neither, an unload)
+	dualbufLeaveFor atomic.Int32
 }
 
 // The refMu must already be held when calling unload
