@@ -536,3 +536,25 @@ func TestDualbufPatchParkCopyLog(t *testing.T) {
 		t.Fatal("patch 003: MADV_HUGEPAGE is not opt-in")
 	}
 }
+
+// DECISIONS 139 (llama.cpp DECISIONS 61): after a park and an unpark the log shows what the runner holds on its GPU, by the
+// driver (DRM fdinfo, its KFD entry found by the pasid) and by the backend's hold ledger
+func TestDualbufPatchGpuHoldLog(t *testing.T) {
+	ctx := patch003Hunk(t, "src/llama-context.cpp")
+	for _, s := range []string{
+		`gpu_hold_log("after the park");`,
+		`gpu_hold_log("after the unpark");`,
+		`"ggml_backend_get_hold"`,
+		`"/pasid"`,
+	} {
+		if !strings.Contains(ctx, s) {
+			t.Fatalf("patch 003: the GPU hold log is missing (%q)", s)
+		}
+	}
+	cu := patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu")
+	for _, s := range []string{"ggml_backend_cuda_get_hold", "/proc/self/fdinfo/", "GGML_CUDA_HOLD_FIRST"} {
+		if !strings.Contains(cu, s) {
+			t.Fatalf("patch 003: the hold ledger is missing (%q)", s)
+		}
+	}
+}
