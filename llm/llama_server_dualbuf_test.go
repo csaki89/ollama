@@ -516,3 +516,23 @@ func TestDualbufPatchParkArea(t *testing.T) {
 		t.Fatal("patch 003: the VMM call times are missing")
 	}
 }
+
+// DECISIONS 138 (llama.cpp DECISIONS 60): the relayout log shows how many copies a park went in and the kernel's memory counters
+// around them, MADV_HUGEPAGE only on request, and a host reservation's growth zeroes only the rows it held before
+func TestDualbufPatchParkCopyLog(t *testing.T) {
+	kv := patch003Hunk(t, "src/llama-kv-cache.cpp")
+	for _, s := range []string{
+		"MiB copied in %zu copies; layers:",
+		"copies (%zu into host memory) of %.2f-%.2f MiB",
+		"/proc/vmstat",
+		"zero_end = std::min(new_bytes, std::max(written, old_bytes));",
+		"MiB of new rows fresh, not zeroed",
+	} {
+		if !strings.Contains(kv, s) {
+			t.Fatalf("patch 003: the park copy log or the fresh-row growth is missing (%q)", s)
+		}
+	}
+	if !strings.Contains(patch003Hunk(t, "ggml/src/ggml-backend.cpp"), "GGML_CPU_RESERVE_HUGEPAGE") {
+		t.Fatal("patch 003: MADV_HUGEPAGE is not opt-in")
+	}
+}

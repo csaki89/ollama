@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel a84bd8824): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times)
+multimodel (csaki89/llama.cpp multimodel aea7e5ae7): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -347,7 +347,7 @@ index 4e9681c9f..03dc485bb 100644
      }
  }
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 3520b4349..2a8123f8b 100644
+index 3520b4349..83ca2e102 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -20,6 +20,7 @@
@@ -687,13 +687,15 @@ index 3520b4349..2a8123f8b 100644
  ggml_backend_t ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node) {
      GGML_ASSERT(sched);
      int backend_index = tensor_backend_id(node);
-@@ -2891,6 +3112,78 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
+@@ -2891,6 +3112,84 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
      return &ggml_backend_cpu_buffer_type;
  }
  
 +// dual-buffer fork: a host buffer straight from the OS (anonymous mmap / VirtualAlloc): zero-filled, pageable, its pages committed
-+// on the first write (the zeroing is the kernel's, nothing is written here), given back at once when it is freed; on Linux
-+// transparent huge pages are asked for (MADV_HUGEPAGE: a fault maps 2 MiB where THP is on). Not registered with any device.
++// on the first write (the zeroing is the kernel's, nothing is written here), given back at once when it is freed. No madvise by
++// default: the system's THP policy applies as it is (huge pages where they are free), while MADV_HUGEPAGE makes a fault that finds
++// no free huge page wait for direct compaction and reclaim (with the default THP defrag "madvise"), which slowed a park under
++// memory pressure (llama.cpp docs/DECISIONS.md 60); GGML_CPU_RESERVE_HUGEPAGE=1 asks for it. Not registered with any device.
 +// times: [0] map (us), [1] unmap (us), [2] maps, [3] unmaps, cumulative
 +static std::atomic<int64_t> ggml_backend_cpu_reserve_stat[4];
 +
@@ -739,7 +741,11 @@ index 3520b4349..2a8123f8b 100644
 +        ptr = NULL;
 +    }
 +#if defined(__linux__) && defined(MADV_HUGEPAGE)
-+    if (ptr) {
++    static const bool hugepage = [] {
++        const char * env = getenv("GGML_CPU_RESERVE_HUGEPAGE");
++        return env && atoi(env) != 0;
++    }();
++    if (ptr && hugepage) {
 +        (void) madvise(ptr, size, MADV_HUGEPAGE);
 +    }
 +#endif
@@ -9614,7 +9620,7 @@ index 39c5619df..65b038c5e 100644
      // true until then, because the first output_reserve() runs before any graph is reserved
      bool graph_has_logits = true;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a1ec67e26..0bc58dac6 100644
+index a1ec67e26..e850f434a 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -6,12 +6,14 @@
@@ -9766,7 +9772,7 @@ index a1ec67e26..0bc58dac6 100644
          slot_info sinfo;
  
          bool res = true;
-@@ -2944,6 +3020,1422 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
+@@ -2944,6 +3020,1546 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
      }
  }
  
@@ -10128,7 +10134,85 @@ index a1ec67e26..0bc58dac6 100644
 +    int64_t host_buf  = 0; // host: ordinary buffers
 +    int64_t host_zero = 0; // host: zeroing (new rows of a growth, ordinary buffers)
 +    int64_t host_wait = 0; // host: the copy waiting for the prefault of the pages it writes
++    size_t  host_zero_bytes  = 0; // host: bytes zeroed for a growth (rows of a reservation written before)
++    size_t  host_fresh_bytes = 0; // host: new rows of a growth left as they are (never written since mapped: zero)
 +    int64_t sum() const { return arena + sections + grow + commit + dev_buf + dev_zero + host_map + host_buf + host_zero + host_wait; }
++};
++
++// the copies of a relayout (docs/DECISIONS.md 60): how many, their sizes, the slowest one
++struct kv_copy_stats {
++    size_t  n       = 0;
++    size_t  n_host  = 0; // into host memory
++    size_t  bytes   = 0;
++    size_t  min_b   = SIZE_MAX;
++    size_t  max_b   = 0;
++    int64_t us      = 0;
++    int64_t slow_us = 0;
++    size_t  slow_b  = 0;
++    void add(size_t b, int64_t t, bool host) {
++        n++;
++        n_host += host;
++        bytes  += b;
++        min_b   = std::min(min_b, b);
++        max_b   = std::max(max_b, b);
++        us     += t;
++        if (t > slow_us) {
++            slow_us = t;
++            slow_b  = b;
++        }
++    }
++};
++
++// the kernel's memory counters (Linux /proc/vmstat, system-wide) around a relayout: what the host memory cost apart from the
++// copy itself (huge page faults and their fallbacks, direct compaction and reclaim, page migration, swap); docs/DECISIONS.md 60
++struct kv_vmstat {
++    enum { THP_FAULT, THP_FALLBACK, COMPACT_STALL, COMPACT_OK, MIGRATED, ALLOCSTALL, SCAN_DIRECT, PSWPIN, PSWPOUT, MAJFAULT, COUNT };
++    int64_t v[COUNT] = {};
++    bool ok = false;
++    void read() {
++#if defined(__linux__)
++        FILE * f = fopen("/proc/vmstat", "r");
++        if (!f) {
++            return;
++        }
++        char name[128];
++        long long x = 0;
++        while (fscanf(f, "%127s %lld", name, &x) == 2) {
++            const std::string s = name;
++            int i = -1;
++            if      (s == "thp_fault_alloc")    i = THP_FAULT;
++            else if (s == "thp_fault_fallback") i = THP_FALLBACK;
++            else if (s == "compact_stall")      i = COMPACT_STALL;
++            else if (s == "compact_success")    i = COMPACT_OK;
++            else if (s == "pgmigrate_success")  i = MIGRATED;
++            else if (s.rfind("allocstall", 0) == 0) i = ALLOCSTALL;
++            else if (s == "pgscan_direct")      i = SCAN_DIRECT;
++            else if (s == "pswpin")             i = PSWPIN;
++            else if (s == "pswpout")            i = PSWPOUT;
++            else if (s == "pgmajfault")         i = MAJFAULT;
++            if (i >= 0) {
++                v[i] += x;
++            }
++        }
++        fclose(f);
++        ok = true;
++#endif
++    }
++    // the difference since `a` as one log clause
++    std::string since(const kv_vmstat & a) const {
++        if (!ok || !a.ok) {
++            return "no kernel memory counters";
++        }
++        int64_t d[COUNT];
++        for (int i = 0; i < COUNT; ++i) {
++            d[i] = v[i] - a.v[i];
++        }
++        return format("kernel, system-wide: huge page faults %lld (fallback to small pages %lld), direct compaction %lld (%lld succeeded), "
++            "pages migrated %lld, direct reclaim %lld stalls (%lld pages scanned), swap in %lld out %lld, major faults %lld",
++            (long long) d[THP_FAULT], (long long) d[THP_FALLBACK], (long long) d[COMPACT_STALL], (long long) d[COMPACT_OK],
++            (long long) d[MIGRATED], (long long) d[ALLOCSTALL], (long long) d[SCAN_DIRECT], (long long) d[PSWPIN], (long long) d[PSWPOUT],
++            (long long) d[MAJFAULT]);
++    }
 +};
 +
 +// the pages of fresh host areas a copy is about to write, faulted in by a few threads ahead of it: the kernel zeroes a page on
@@ -10308,6 +10392,9 @@ index a1ec67e26..0bc58dac6 100644
 +    kv_alloc_times ta;
 +    int64_t ht0[4] = {};
 +    ggml_backend_cpu_reserve_times(ht0);
++    kv_vmstat ks0;
++    ks0.read();
++    kv_copy_stats cs;
 +    // park_kv and flex_move (park, unpark, move, a flex layer on or off): all or nothing (docs/DECISIONS.md 57): every new
 +    // buffer is allocated before the first copy, a failure frees them and leaves the K/V where and as it was; a growable
 +    // buffer that should be there but cannot be made fails it too, with no copy fallback
@@ -10332,6 +10419,9 @@ index a1ec67e26..0bc58dac6 100644
 +    }
 +    if (dyn_host.size() != layers.size()) {
 +        dyn_host.assign(layers.size(), 0);
++    }
++    if (dyn_host_written.size() != 2*layers.size()) {
++        dyn_host_written.assign(2*layers.size(), SIZE_MAX); // not known: a growth zeroes all its new rows
 +    }
 +    // the buffer type of each layer, read before a shrink frees buffers early
 +    std::vector<ggml_backend_buffer_type_t> buft_of(layers.size());
@@ -10976,7 +11066,9 @@ index a1ec67e26..0bc58dac6 100644
 +        // grown or shrunk in place above: the tensors keep their address and content (no transient copy), only their shape changes
 +        if (grown[ikv]) {
 +            const int64_t t1 = ggml_time_us();
++            int iw = 0;
 +            for (ggml_tensor * t : { layer.k, layer.v }) {
++                const int i = iw++;
 +                if (!t) {
 +                    continue;
 +                }
@@ -10984,10 +11076,28 @@ index a1ec67e26..0bc58dac6 100644
 +                t->ne[1] = n;
 +                t->nb[2] = t->nb[1]*n;
 +                t->nb[3] = t->nb[2]*t->ne[2];
-+                if (ggml_nbytes(t) > old_bytes) {
++                const size_t new_bytes = ggml_nbytes(t);
++                if (new_bytes <= old_bytes) {
++                    continue;
++                }
++                // a host reservation is zero as mapped: only the new rows it held before (a shrink in place left them as they
++                // were) are zeroed, the rest is fresh (docs/DECISIONS.md 60)
++                size_t zero_end = new_bytes;
++                if (dyn_host[ikv]) {
++                    size_t & written = dyn_host_written[2*ikv + i];
++                    zero_end = std::min(new_bytes, std::max(written, old_bytes));
++                    ta.host_fresh_bytes += new_bytes - zero_end;
++                    written = std::max(written, new_bytes);
++                }
++                if (zero_end > old_bytes) {
 +                    const int64_t tz = ggml_time_us();
-+                    ggml_backend_tensor_memset(t, 0, old_bytes, ggml_nbytes(t) - old_bytes);
-+                    (ggml_backend_buffer_is_host(t->buffer) ? ta.host_zero : ta.dev_zero) += ggml_time_us() - tz;
++                    ggml_backend_tensor_memset(t, 0, old_bytes, zero_end - old_bytes);
++                    if (ggml_backend_buffer_is_host(t->buffer)) {
++                        ta.host_zero += ggml_time_us() - tz;
++                        ta.host_zero_bytes += zero_end - old_bytes;
++                    } else {
++                        ta.dev_zero += ggml_time_us() - tz;
++                    }
 +                }
 +            }
 +            for (auto * views : { &layer.k_stream, &layer.v_stream }) {
@@ -11012,6 +11122,11 @@ index a1ec67e26..0bc58dac6 100644
 +        dyn_vmm[ikv]  = p->vmm;
 +        dyn_host[ikv] = p->host;
 +        in_area[ikv] = p->area;
++        if (p->host) {
++            // a fresh reservation: only its tensor can be written from now on, above it the pages stay zero as mapped
++            dyn_host_written[2*ikv + 0] = nl.k ? ggml_nbytes(nl.k) : 0;
++            dyn_host_written[2*ikv + 1] = nl.v ? ggml_nbytes(nl.v) : 0;
++        }
 +        if (p->area) {
 +            n_area++;
 +        } else if (p->vmm) {
@@ -11038,7 +11153,9 @@ index a1ec67e26..0bc58dac6 100644
 +            if (via_host[ikv] || staged_shared[ikv]) {
 +                const auto & h = staged[2*ikv + i];
 +                if (!h.empty()) {
++                    const int64_t tc = ggml_time_us();
 +                    ggml_backend_tensor_set(dst, h.data(), 0, h.size());
++                    cs.add(h.size(), ggml_time_us() - tc, ggml_backend_buffer_is_host(dst->buffer));
 +                    n_copied += h.size();
 +                }
 +                continue;
@@ -11061,7 +11178,9 @@ index a1ec67e26..0bc58dac6 100644
 +                    prefault.wait(vd.data, ggml_nbytes(&vd));
 +                    ta.host_wait += ggml_time_us() - tw;
 +                }
++                const int64_t tc = ggml_time_us();
 +                ggml_backend_tensor_copy(&vs, &vd);
++                cs.add(ggml_nbytes(&vs), ggml_time_us() - tc, ggml_backend_buffer_is_host(dst->buffer));
 +                n_copied += ggml_nbytes(&vs);
 +            }
 +        }
@@ -11154,8 +11273,8 @@ index a1ec67e26..0bc58dac6 100644
 +        return true;
 +    }
 +    const std::string parked = n_area > 0 ? format("; %zu parked in one host area of %.0f MiB", n_area, area_bytes / 1048576.0) : std::string();
-+    LLAMA_LOG_INFO("%s: KV %u -> %u cells (%u used, %.2f MiB copied; layers: %zu %s in place, %zu new growable (%zu device, %zu host), %zu new by copy%s; %zu with the VMM range freed), %.1f ms: alloc %.1f, copy %.1f, free %.1f\n",
-+        __func__, n_old, n, n_used, n_copied / 1024.0 / 1024.0, n_grow, n < n_old ? "shrunk" : "grown", n_vmm_new + n_host_new, n_vmm_new, n_host_new,
++    LLAMA_LOG_INFO("%s: KV %u -> %u cells (%u used, %.2f MiB copied in %zu copies; layers: %zu %s in place, %zu new growable (%zu device, %zu host), %zu new by copy%s; %zu with the VMM range freed), %.1f ms: alloc %.1f, copy %.1f, free %.1f\n",
++        __func__, n_old, n, n_used, n_copied / 1024.0 / 1024.0, cs.n, n_grow, n < n_old ? "shrunk" : "grown", n_vmm_new + n_host_new, n_vmm_new, n_host_new,
 +        n_copy, parked.c_str(), n_via_host, (ggml_time_us() - t0) / 1000.0, t_alloc / 1000.0, t_copy / 1000.0, t_free / 1000.0);
 +
 +    // the alloc and free times by step (docs/DECISIONS.md 59): what this relayout spent them on, device and host apart, and the
@@ -11178,18 +11297,29 @@ index a1ec67e26..0bc58dac6 100644
 +            ms(d[KV_VT_RELEASE]), ms(d[KV_VT_ADDR_FREE]), (long long) d[KV_VT_N_UNMAP]);
 +    }
 +    LLAMA_LOG_INFO("%s: alloc %.1f ms: device: arenas %.1f, sections %.1f, growth %.1f, commits %.1f, ordinary buffers %.1f, zeroing %.1f; "
-+        "host: areas mapped %.1f (%lld), ordinary buffers %.1f, zeroing %.1f, copy waiting for the prefault %.1f (%.0f MiB by %d threads, "
++        "host: areas mapped %.1f (%lld), ordinary buffers %.1f, zeroing %.1f (%.0f MiB; %.0f MiB of new rows fresh, not zeroed), copy waiting for the prefault %.1f (%.0f MiB by %d threads, "
 +        "%.1f ms alongside the copy); other %.1f | VMM calls (ms): %s | host areas unmapped: %.1f ms (%lld)\n", __func__,
 +        ms(t_alloc), ms(ta.arena), ms(ta.sections), ms(ta.grow), ms(ta.commit), ms(ta.dev_buf), ms(ta.dev_zero),
-+        ms(ta.host_map), (long long) (ht1[2] - ht0[2]), ms(ta.host_buf), ms(ta.host_zero), ms(ta.host_wait), prefault.bytes / 1048576.0,
++        ms(ta.host_map), (long long) (ht1[2] - ht0[2]), ms(ta.host_buf), ms(ta.host_zero), ta.host_zero_bytes / 1048576.0, ta.host_fresh_bytes / 1048576.0, ms(ta.host_wait), prefault.bytes / 1048576.0,
 +        prefault.n_threads, prefault.ms(), ms(std::max<int64_t>(0, t_alloc - ta.sum())), vmm.c_str(), ms(ht1[1] - ht0[1]), (long long) (ht1[3] - ht0[3]));
++
++    // the copies (docs/DECISIONS.md 60): how many the K/V went in, their sizes and speed, the slowest one, and what the kernel
++    // did with memory meanwhile (a slow copy into host memory next to page faults, compaction, reclaim or swap shows here)
++    kv_vmstat ks1;
++    ks1.read();
++    auto gbs = [](size_t b, int64_t us) { return us > 0 ? b / (us * 1e3) : 0.0; };
++    LLAMA_LOG_INFO("%s: copy %.1f ms: %zu copies (%zu into host memory) of %.2f-%.2f MiB, %.0f MiB at %.2f GB/s, the slowest %.1f ms "
++        "(%.2f MiB, %.2f GB/s); prefault %.0f MiB at %.2f GB/s | %s\n", __func__,
++        ms(cs.us), cs.n, cs.n_host, cs.n ? cs.min_b / 1048576.0 : 0.0, cs.max_b / 1048576.0, cs.bytes / 1048576.0, gbs(cs.bytes, cs.us),
++        ms(cs.slow_us), cs.slow_b / 1048576.0, gbs(cs.slow_b, cs.slow_us), prefault.bytes / 1048576.0,
++        gbs(prefault.bytes, (int64_t) (prefault.ms() * 1000.0)), ks1.since(ks0).c_str());
 +    return true;
 +}
 +
  //
  // llama_kv_cache_context
  //
-@@ -3096,3 +4588,112 @@ void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama
+@@ -3096,3 +4712,112 @@ void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama
  void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
      kv->get_prev_tokens(ubatch, n, res);
  }
@@ -11303,7 +11433,7 @@ index a1ec67e26..0bc58dac6 100644
 +    return true;
 +}
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 5aafbebb3..b239faf63 100644
+index 5aafbebb3..424cebf83 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -5,6 +5,8 @@
@@ -11315,7 +11445,7 @@ index 5aafbebb3..b239faf63 100644
  #include <unordered_map>
  #include <vector>
  
-@@ -258,7 +260,79 @@ public:
+@@ -258,7 +260,80 @@ public:
      // note: used by n-gram input embeddings
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
  
@@ -11371,6 +11501,7 @@ index 5aafbebb3..b239faf63 100644
 +    bool     dyn_vmm_off = false;      // LLAMA_KV_NO_VMM=1: always the copy path
 +    std::vector<uint8_t> dyn_vmm;      // per layer: K and V in growable (VMM) buffers
 +    std::vector<uint8_t> dyn_host;     // per layer: K and V in host reservations for the max size (grow by their shape)
++    std::vector<size_t>  dyn_host_written; // per layer K, V: bytes of its host reservation that held its tensor (above: zero as mapped)
 +    size_t kv_buffer_in_use(ggml_backend_buffer_t buf) const; // a buffer's size, of a host reservation its tensor's
 +    std::function<void(uint32_t)> grow_hook;
 +
