@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -81,6 +82,59 @@ func TestZonesStateLiveVRAM(t *testing.T) {
 	}
 	if got := s.VRAMByGPU(s.gpus[0].DeviceID); got != want {
 		t.Fatalf("after another buffer line %d want %d", got, want)
+	}
+}
+
+// a parked runner (DECISIONS 140): its own device figure is what the zones line of the parked state shows there, 0 until
+// that line is read (the buffers of the load and the zones line before the park no longer count); unparked with only the
+// parked line read, the buffers of the load stand until the line of the unpark; a zones line split by a pipe read is read whole
+func TestZonesStateParked(t *testing.T) {
+	s := &llamaServerRunner{vramByDevice: map[string]uint64{}, systemFreeAtLoad: map[string]uint64{}}
+	s.gpus = []ml.DeviceInfo{{Name: "ROCm0"}}
+	w := &memoryParsingWriter{inner: io.Discard, runner: s}
+	write := func(l string) {
+		t.Helper()
+		if _, err := w.Write([]byte(l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("load_tensors:        ROCm0 model buffer size =  8616.00 MiB\n" +
+		"llama_kv_cache:        ROCm0 KV buffer size =   212.00 MiB\n" +
+		"sched_reserve:        ROCm0 compute buffer size =   185.00 MiB\n")
+	load := uint64(8616+212+185) << 20
+	zline := func(what string, w, kv int, fixed string) string {
+		return fmt.Sprintf("zones_log_state: zones_state (%s): weights GPU %d MiB (100%%), CPU 0 MiB; flex 0/0 layers on the GPU; KV 8192 cells (6176 used, %d MiB on the device)%s; device free: booked -, driver 556, sysfs 572 MiB (budget - MiB, margin 0 MiB)\n", what, w, kv, fixed)
+	}
+	write(zline("KV 4096 -> 8192 cells, 0 flex steps off, 0 back", 8616, 397, ""))
+	dev := s.gpus[0].DeviceID
+	if got := s.VRAMByGPU(dev); got != load-212<<20+397<<20 {
+		t.Fatalf("before the park %d MiB", got>>20)
+	}
+	// the park answer before its zones line (or the line missed): nothing of the model on the device by its own figure
+	s.dualbufPark.parked = true
+	w.updateRunnerMemoryLocked()
+	if got := s.VRAMByGPU(dev); got != 0 {
+		t.Fatalf("parked, no parked line yet: %d MiB", got>>20)
+	}
+	if _, vram := s.MemorySize(); vram != 0 {
+		t.Fatalf("parked MemorySize vram %d MiB", vram>>20)
+	}
+	// the parked line, split in two writes: a part that stays on the device counts
+	l := zline("parked", 0, 0, "; fixed on the device: recurrent 50 MiB")
+	write(l[:60])
+	write(l[60:])
+	if got := s.VRAMByGPU(dev); got != 50<<20 {
+		t.Fatalf("parked line: %d MiB", got>>20)
+	}
+	// the unpark answer before its zones line: the buffers of the load
+	s.dualbufPark.parked = false
+	w.updateRunnerMemoryLocked()
+	if got := s.VRAMByGPU(dev); got != load {
+		t.Fatalf("unparked, no unpark line yet: %d MiB", got>>20)
+	}
+	write(zline("unparked", 8616, 397, ""))
+	if got := s.VRAMByGPU(dev); got != load-212<<20+397<<20 {
+		t.Fatalf("after the unpark %d MiB", got>>20)
 	}
 }
 
@@ -555,6 +609,31 @@ func TestDualbufPatchGpuHoldLog(t *testing.T) {
 	for _, s := range []string{"ggml_backend_cuda_get_hold", "/proc/self/fdinfo/", "GGML_CUDA_HOLD_FIRST"} {
 		if !strings.Contains(cu, s) {
 			t.Fatalf("patch 003: the hold ledger is missing (%q)", s)
+		}
+	}
+}
+
+// DECISIONS 140: the projector parks in place with the model (no reload from the file), the model's park does not go
+// without it; an off-device weight in a CPU buffer (CPU_REPACK) is no placement problem
+func TestDualbufPatchMtmdPark(t *testing.T) {
+	srv := patch003Hunk(t, "tools/server/server-context.cpp")
+	for _, s := range []string{
+		"mtmd_park(mctx, to_park, &mm_bytes)",
+		"in place (no reload)",
+		"mtmd_park(mctx, !to_park, nullptr)",
+		"loaded again from the file",
+	} {
+		if !strings.Contains(srv, s) {
+			t.Fatalf("patch 003: the projector park is missing in the server (%q)", s)
+		}
+	}
+	for file, want := range map[string]string{
+		"tools/mtmd/mtmd.cpp":   "int32_t mtmd_park(mtmd_context * ctx, bool park, size_t * bytes_moved)",
+		"tools/mtmd/clip.cpp":   "bool clip_park(clip_ctx * ctx, bool park, size_t * bytes_moved)",
+		"src/llama-context.cpp": "ggml_backend_dev_type(wdev) != GGML_BACKEND_DEVICE_TYPE_CPU",
+	} {
+		if !strings.Contains(patch003Hunk(t, file), want) {
+			t.Fatalf("patch 003: %s is missing %q", file, want)
 		}
 	}
 }

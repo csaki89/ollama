@@ -2924,6 +2924,9 @@ type memoryParsingWriter struct {
 	inner   io.Writer
 	runner  *llamaServerRunner
 	buffers map[memoryBufferKey]memoryBuffer
+	// dual-buffer fork: the unterminated end of the last write, read again with the next one for the zones line (a pipe
+	// read may end inside a line; DECISIONS 140)
+	zonesTail []byte
 }
 
 type memoryBufferKey struct {
@@ -3009,7 +3012,7 @@ func (w *memoryParsingWriter) Write(b []byte) (int, error) {
 				}
 			}
 			w.runner.parseParkLocked(b)
-			if w.runner.parseZonesStateLocked(b) && w.buffers != nil {
+			if w.runner.parseZonesStateLocked(w.zonesChunk(b)) && w.buffers != nil {
 				w.updateRunnerMemoryLocked()
 			}
 			for _, match := range bufferSizeRegex.FindAllSubmatch(b, -1) {

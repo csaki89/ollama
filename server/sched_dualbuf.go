@@ -147,6 +147,10 @@ func (s *Scheduler) dualbufPrepare(ctx context.Context, m *Model, requestOpts ma
 	var grant *multimodel.Grant
 	if len(eff.Devices.V) > 0 {
 		devices := s.dualbuf.Present(cfg, eff.Devices.V)
+		if opts != nil && opts.NumGPU == 0 && len(devices) > 0 {
+			// num_gpu 0 asks for the CPU: the place is the CPU, whatever the model's list says
+			devices = []string{multimodel.DeviceCPU}
+		}
 		if len(devices) == 0 {
 			slog.Warn("dualbuf: none of the model's devices was found, Ollama places it", "model", name, "devices", eff.Devices.V)
 		} else {

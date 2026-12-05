@@ -150,13 +150,14 @@ func (s *llamaServerRunner) slotAction(ctx context.Context, action, prefix strin
 // their size. Ollama otherwise only knows the buffers of the load.
 type zonesLive struct {
 	seen    bool
+	parked  bool // the line was logged in the parked state ("parked", "unpark rolled back")
 	weights uint64
 	kv      uint64
 	fixed   uint64
 }
 
 var (
-	zonesStateRegex = regexp.MustCompile(`zones_state \([^)]*\): weights GPU (\d+) MiB.*?KV \d+ cells \(\d+ used, (\d+) MiB on the device\)(?:; fixed on the device: ([^;]*))?`)
+	zonesStateRegex = regexp.MustCompile(`zones_state \(([^)]*)\): weights GPU (\d+) MiB.*?KV \d+ cells \(\d+ used, (\d+) MiB on the device\)(?:; fixed on the device: ([^;]*))?`)
 	mibRegex        = regexp.MustCompile(`(\d+) MiB`)
 )
 
@@ -167,35 +168,45 @@ func (s *llamaServerRunner) parseZonesStateLocked(b []byte) bool {
 		return false
 	}
 	m := all[len(all)-1]
-	w, _ := strconv.ParseUint(string(m[1]), 10, 64)
-	kv, _ := strconv.ParseUint(string(m[2]), 10, 64)
+	w, _ := strconv.ParseUint(string(m[2]), 10, 64)
+	kv, _ := strconv.ParseUint(string(m[3]), 10, 64)
 	var fixed uint64
-	for _, f := range mibRegex.FindAllSubmatch(m[3], -1) {
+	for _, f := range mibRegex.FindAllSubmatch(m[4], -1) {
 		n, _ := strconv.ParseUint(string(f[1]), 10, 64)
 		fixed += n
 	}
-	s.dualbufZones = zonesLive{seen: true, weights: w << 20, kv: kv << 20, fixed: fixed << 20}
+	what := string(m[1])
+	s.dualbufZones = zonesLive{seen: true, parked: what == "parked" || what == "unpark rolled back", weights: w << 20, kv: kv << 20, fixed: fixed << 20}
 	return true
 }
 
 // applyZonesStateLocked replaces the device total of a single-GPU runner with the live one: the zones' weights,
-// KV and fixed parts plus the other device buffers of the load (compute, output, inputs).
+// KV and fixed parts plus the other device buffers of the load (compute, output, inputs). Parked, the weights, the K/V
+// and the compute buffers of the load are off the device: only what the zones line of the parked state still shows there
+// counts (0 until that line is read, it may come after the answer of the park or be missed); the kernel's count of the
+// process adds the runtime's own memory (dualbufDeviceUsed). Unparked with only a line of the parked state read yet, the
+// buffers of the load stand until the line of the unpark comes.
 func (s *llamaServerRunner) applyZonesStateLocked(buffers map[memoryBufferKey]memoryBuffer) {
 	z := s.dualbufZones
-	if !z.seen || len(s.gpus) != 1 {
+	parked := s.dualbufPark.parked
+	if len(s.gpus) != 1 || (!parked && (!z.seen || z.parked)) {
 		return
 	}
 	dev := s.gpus[0].Name
-	var other uint64
-	for key, b := range buffers {
-		if isGPUBuffer(key.backend) && deviceName(key.backend) == dev && key.kind != "model" && key.kind != "KV" && key.kind != "RS" {
-			other += b.bytes
+	var live uint64
+	if parked {
+		if z.seen && z.parked {
+			live = z.weights + z.kv + z.fixed
 		}
+	} else {
+		var other uint64
+		for key, b := range buffers {
+			if isGPUBuffer(key.backend) && deviceName(key.backend) == dev && key.kind != "model" && key.kind != "KV" && key.kind != "RS" {
+				other += b.bytes
+			}
+		}
+		live = z.weights + z.kv + z.fixed + other
 	}
-	if s.dualbufPark.parked {
-		other = 0 // parked: the compute buffers of the load are freed too
-	}
-	live := z.weights + z.kv + z.fixed + other
 	old := s.vramByDevice[dev]
 	s.vramByDevice[dev] = live
 	s.memGPU = s.memGPU - min(s.memGPU, old) + live
@@ -639,4 +650,18 @@ func (s *llamaServerRunner) dualbufActiveMeasured() (uint64, bool) {
 		sum += v
 	}
 	return sum, len(gpus) > 0
+}
+
+// zonesChunk is b with the unterminated end of the previous write before it (a zones line split by a pipe read is read
+// whole with the next write); the unterminated end of this one is kept for the next. Called with memoryMu held.
+func (w *memoryParsingWriter) zonesChunk(b []byte) []byte {
+	zb := b
+	if len(w.zonesTail) > 0 {
+		zb = append(w.zonesTail, b...)
+		w.zonesTail = nil
+	}
+	if i := bytes.LastIndexByte(zb, '\n'); len(zb)-(i+1) > 0 && len(zb)-(i+1) <= 4096 {
+		w.zonesTail = bytes.Clone(zb[i+1:])
+	}
+	return zb
 }

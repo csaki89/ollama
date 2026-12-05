@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel 52fd388fa): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute)
+multimodel (csaki89/llama.cpp multimodel 6eee8adf0): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -7876,7 +7876,7 @@ index 3877b69e2..6960cd6ce 100644
      // State / sessions
      //
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea20062a6..2a427907b 100644
+index ea20062a6..cc75c8361 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -9,14 +9,32 @@
@@ -8863,7 +8863,7 @@ index ea20062a6..2a427907b 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
-@@ -4758,6 +5615,1043 @@ bool llama_memory_can_shift(llama_memory_t mem) {
+@@ -4758,6 +5615,1046 @@ bool llama_memory_can_shift(llama_memory_t mem) {
      return mem->get_can_shift();
  }
  
@@ -9175,7 +9175,10 @@ index ea20062a6..2a427907b 100644
 +        const ggml_tensor * w = fw.w;
 +        if (!fw.on_gpu) {
 +            n_off++;
-+            if (w->buffer && !ggml_backend_buffer_is_host(w->buffer)) {
++            // a problem only in a buffer of a GPU: a CPU buffer that is not host-addressable as is (CPU_REPACK, the
++            // repacked copy the zones keep on purpose) is the CPU's
++            ggml_backend_dev_t wdev = w->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(w->buffer)) : nullptr;
++            if (w->buffer && !ggml_backend_buffer_is_host(w->buffer) && wdev && ggml_backend_dev_type(wdev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
 +                bad(w, std::string("off the device, but in the device buffer ") + ggml_backend_buffer_name(w->buffer));
 +            }
 +            continue;
@@ -13744,7 +13747,7 @@ index 000000000..e8d67bc31
 +    return res;
 +}
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 4224a15ae..60c1ba7c8 100644
+index 4224a15ae..9639c9a21 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -287,6 +287,7 @@ set_tests_properties(test-llama-context PROPERTIES
@@ -13755,6 +13758,267 @@ index 4224a15ae..60c1ba7c8 100644
  llama_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp  LABEL behavior)
  llama_build_and_test(test-jinja.cpp  LABEL behavior)
  llama_test(test-jinja  NAME test-jinja-py  ARGS -py  LABEL "python behavior")
+@@ -382,6 +383,7 @@ endif()
+ llama_build_and_test(test-mtmd-c-api.c  LABEL behavior  LINK mtmd)
+ 
+ llama_build_and_test(test-mtmd-impl.cpp  LABEL behavior  LINK mtmd)
++llama_build_and_test(test-mtmd-park.cpp  LABEL behavior  LINK mtmd)
+ 
+ # GGUF model data fetcher library for tests that need real model metadata
+ # Only compile when cpp-httplib has SSL support (CPPHTTPLIB_OPENSSL_SUPPORT)
+diff --git a/tests/test-mtmd-park.cpp b/tests/test-mtmd-park.cpp
+new file mode 100644
+index 000000000..d8b00381a
+--- /dev/null
++++ b/tests/test-mtmd-park.cpp
+@@ -0,0 +1,247 @@
++// dual-buffer fork, llama_park: the projector parks in place (mtmd_park): its weights go to host memory and it computes
++// on the CPU, the unpark puts them back on the same device; nothing is loaded again from the file.
++// A small llava-type (mlp) projector is written to a temporary gguf, beside the text model given with -m (its n_embd is the
++// projection size). The image embeddings on the device, parked (CPU) and after the unpark are compared.
++// Without -m or without a GPU the test is skipped.
++
++#include "ggml.h"
++#include "ggml-backend.h"
++#include "gguf.h"
++#include "llama.h"
++#include "mtmd.h"
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++static int n_fail = 0;
++
++#define CHECK(cond, ...)                                       \
++    do {                                                       \
++        if (!(cond)) {                                         \
++            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
++            fprintf(stderr, __VA_ARGS__);                      \
++            fprintf(stderr, "\n");                             \
++            n_fail++;                                          \
++        }                                                      \
++    } while (0)
++
++// a deterministic small value per element
++static float test_val(uint32_t & s) {
++    s = s * 1664525u + 1013904223u;
++    return ((float) ((s >> 8) & 0xffff) / 65535.0f - 0.5f) * 0.1f;
++}
++
++static bool write_mmproj(const std::string & path, int n_proj) {
++    const int E = 64, H = 128, n_layer = 2, img = 28, patch = 14;
++    const int n_pos = (img / patch) * (img / patch);
++
++    gguf_context * gctx = gguf_init_empty();
++    gguf_set_val_str (gctx, "general.architecture", "clip");
++    gguf_set_val_str (gctx, "clip.projector_type", "mlp");
++    gguf_set_val_bool(gctx, "clip.has_vision_encoder", true);
++    gguf_set_val_bool(gctx, "clip.use_gelu", true);
++    gguf_set_val_u32 (gctx, "clip.vision.embedding_length", E);
++    gguf_set_val_u32 (gctx, "clip.vision.attention.head_count", 4);
++    gguf_set_val_u32 (gctx, "clip.vision.feed_forward_length", H);
++    gguf_set_val_u32 (gctx, "clip.vision.block_count", n_layer);
++    gguf_set_val_u32 (gctx, "clip.vision.projection_dim", n_proj);
++    gguf_set_val_f32 (gctx, "clip.vision.attention.layer_norm_epsilon", 1e-5f);
++    gguf_set_val_u32 (gctx, "clip.vision.image_size", img);
++    gguf_set_val_u32 (gctx, "clip.vision.patch_size", patch);
++    const float mean[3] = { 0.5f, 0.5f, 0.5f };
++    gguf_set_arr_data(gctx, "clip.vision.image_mean", GGUF_TYPE_FLOAT32, mean, 3);
++    gguf_set_arr_data(gctx, "clip.vision.image_std",  GGUF_TYPE_FLOAT32, mean, 3);
++
++    ggml_init_params ip = { 64u << 20, nullptr, false };
++    ggml_context * ctx = ggml_init(ip);
++    uint32_t seed = 1234;
++    auto add = [&](const std::string & name, ggml_type type, std::vector<int64_t> ne, float fill = NAN) {
++        ggml_tensor * t = ggml_new_tensor(ctx, type, (int) ne.size(), ne.data());
++        ggml_set_name(t, name.c_str());
++        const int64_t n = ggml_nelements(t);
++        for (int64_t i = 0; i < n; i++) {
++            const float v = std::isnan(fill) ? test_val(seed) : fill;
++            if (type == GGML_TYPE_F16) {
++                ((ggml_fp16_t *) t->data)[i] = ggml_fp32_to_fp16(v);
++            } else {
++                ((float *) t->data)[i] = v;
++            }
++        }
++        gguf_add_tensor(gctx, t);
++    };
++    add("v.patch_embd.weight", GGML_TYPE_F16, { patch, patch, 3, E });
++    add("v.position_embd.weight", GGML_TYPE_F32, { E, n_pos });
++    for (int il = 0; il < n_layer; il++) {
++        const std::string p = "v.blk." + std::to_string(il) + ".";
++        for (const char * w : { "attn_q", "attn_k", "attn_v", "attn_out" }) {
++            add(p + w + ".weight", GGML_TYPE_F16, { E, E });
++            add(p + w + ".bias", GGML_TYPE_F32, { E });
++        }
++        add(p + "ln1.weight", GGML_TYPE_F32, { E }, 1.0f);
++        add(p + "ln1.bias",   GGML_TYPE_F32, { E }, 0.0f);
++        add(p + "ln2.weight", GGML_TYPE_F32, { E }, 1.0f);
++        add(p + "ln2.bias",   GGML_TYPE_F32, { E }, 0.0f);
++        add(p + "ffn_up.weight",   GGML_TYPE_F16, { E, H });
++        add(p + "ffn_up.bias",     GGML_TYPE_F32, { H });
++        add(p + "ffn_down.weight", GGML_TYPE_F16, { H, E });
++        add(p + "ffn_down.bias",   GGML_TYPE_F32, { E });
++    }
++    add("mm.0.weight", GGML_TYPE_F16, { E, H });
++    add("mm.0.bias",   GGML_TYPE_F32, { H });
++    add("mm.2.weight", GGML_TYPE_F16, { H, n_proj });
++    add("mm.2.bias",   GGML_TYPE_F32, { n_proj });
++
++    const bool ok = gguf_write_to_file(gctx, path.c_str(), false);
++    gguf_free(gctx);
++    ggml_free(ctx);
++    return ok;
++}
++
++// the embeddings of one image
++static std::vector<float> encode(mtmd_context * mctx, int n_embd) {
++    std::vector<unsigned char> rgb(28 * 28 * 3);
++    for (size_t i = 0; i < rgb.size(); i++) {
++        rgb[i] = (unsigned char) ((i * 37) % 251);
++    }
++    mtmd_bitmap * bmp = mtmd_bitmap_init(28, 28, rgb.data());
++    mtmd_input_chunks * chunks = mtmd_input_chunks_init();
++    const std::string prompt = std::string("x ") + mtmd_default_marker();
++    mtmd_input_text text = { prompt.c_str(), prompt.size(), false, true };
++    const mtmd_bitmap * bmps[] = { bmp };
++    std::vector<float> res;
++    if (mtmd_tokenize(mctx, chunks, &text, bmps, 1) == 0) {
++        for (size_t i = 0; i < mtmd_input_chunks_size(chunks); i++) {
++            const mtmd_input_chunk * c = mtmd_input_chunks_get(chunks, i);
++            if (mtmd_input_chunk_get_type(c) != MTMD_INPUT_CHUNK_TYPE_IMAGE) {
++                continue;
++            }
++            if (mtmd_encode_chunk(mctx, c) == 0) {
++                const float * e = mtmd_get_output_embd(mctx);
++                res.assign(e, e + mtmd_input_chunk_get_n_tokens(c) * (size_t) n_embd);
++            }
++        }
++    }
++    mtmd_input_chunks_free(chunks);
++    mtmd_bitmap_free(bmp);
++    return res;
++}
++
++static double max_diff(const std::vector<float> & a, const std::vector<float> & b) {
++    if (a.size() != b.size() || a.empty()) {
++        return INFINITY;
++    }
++    double d = 0.0;
++    for (size_t i = 0; i < a.size(); i++) {
++        d = std::max(d, (double) std::fabs(a[i] - b[i]));
++    }
++    return d;
++}
++
++static double max_abs(const std::vector<float> & a) {
++    double m = 0.0;
++    for (float v : a) {
++        m = std::max(m, (double) std::fabs(v));
++    }
++    return m;
++}
++
++static void run(const llama_model * model, ggml_backend_dev_t gpu, const std::string & path, bool warmup) {
++    const int n_embd = llama_model_n_embd(model);
++    mtmd_context_params mp = mtmd_context_params_default();
++    mp.use_gpu       = true;
++    mp.device        = gpu;
++    mp.print_timings = false;
++    mp.n_threads     = 4;
++    mp.warmup        = warmup;
++    mtmd_context * mctx = mtmd_init_from_file(path.c_str(), model, mp);
++    CHECK(mctx != nullptr, "the projector did not load");
++    if (!mctx) {
++        return;
++    }
++    const std::vector<float> a = encode(mctx, n_embd);
++    CHECK(!a.empty() && max_abs(a) > 0.0, "no embeddings on the device");
++    const double tol = 1e-2 * std::max(1.0, max_abs(a)); // the CPU computes in another order (f16 weights)
++
++    for (int round = 0; round < 2; round++) {
++        size_t free0 = 0, free1 = 0, free2 = 0, total = 0;
++        ggml_backend_dev_memory(gpu, &free0, &total);
++        size_t moved = 0;
++        CHECK(mtmd_park(mctx, true, &moved) == 0, "park (round %d)", round);
++        CHECK(moved > 0, "park moved no weights (round %d)", round);
++        ggml_backend_dev_memory(gpu, &free1, &total);
++        size_t again = 1;
++        CHECK(mtmd_park(mctx, true, &again) == 0 && again == 0, "a second park is a no-op (round %d)", round);
++        const std::vector<float> b = encode(mctx, n_embd);
++        const double db = max_diff(a, b);
++        CHECK(db <= tol, "parked (CPU) embeddings differ: %g > %g (round %d)", db, tol, round);
++        size_t back = 0;
++        CHECK(mtmd_park(mctx, false, &back) == 0 && back == moved, "unpark (round %d): %zu of %zu bytes", round, back, moved);
++        ggml_backend_dev_memory(gpu, &free2, &total);
++        const std::vector<float> c = encode(mctx, n_embd);
++        const double dc = max_diff(a, c);
++        CHECK(dc <= 1e-5 * std::max(1.0, max_abs(a)), "unparked embeddings differ from the first ones: %g (round %d)", dc, round);
++        printf("warmup %d round %d: %.3f MiB of weights moved; device free %.1f -> %.1f -> %.1f MiB; parked diff %g, unparked diff %g\n",
++            warmup, round, moved / 1048576.0, free0 / 1048576.0, free1 / 1048576.0, free2 / 1048576.0, db, dc);
++    }
++    size_t none = 1;
++    CHECK(mtmd_park(mctx, false, &none) == 0 && none == 0, "an unpark of an unparked projector is a no-op");
++    // freed while parked: no leak or double free
++    CHECK(mtmd_park(mctx, true, nullptr) == 0, "park before the free");
++    mtmd_free(mctx);
++}
++
++int main(int argc, char ** argv) {
++    std::string model_path;
++    std::string keep_path;
++    for (int i = 1; i + 1 < argc; i++) {
++        if (std::strcmp(argv[i], "-m") == 0) {
++            model_path = argv[i + 1];
++        }
++        if (std::strcmp(argv[i], "-o") == 0) {
++            keep_path = argv[i + 1]; // keep the projector there (a run of llama-server with it)
++        }
++    }
++    if (model_path.empty()) {
++        printf("test-mtmd-park: skipped (no text model, -m)\n");
++        return 0;
++    }
++    ggml_backend_load_all();
++    ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
++    gpu = gpu ? gpu : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
++    if (!gpu) {
++        printf("test-mtmd-park: skipped (no GPU)\n");
++        return 0;
++    }
++    llama_backend_init();
++    llama_model_params mp = llama_model_default_params();
++    mp.n_gpu_layers = 0; // only its n_embd and vocab are used
++    llama_model * model = llama_model_load_from_file(model_path.c_str(), mp);
++    if (!model) {
++        fprintf(stderr, "FAIL: the text model did not load\n");
++        return 1;
++    }
++    const std::string path = !keep_path.empty() ? keep_path : (std::filesystem::temp_directory_path() / "test-mtmd-park-mmproj.gguf").string();
++    if (!write_mmproj(path, llama_model_n_embd(model))) {
++        fprintf(stderr, "FAIL: the projector file was not written\n");
++        return 1;
++    }
++    printf("test-mtmd-park: projector on %s\n", ggml_backend_dev_name(gpu));
++    run(model, gpu, path, true);
++    run(model, gpu, path, false);
++    llama_model_free(model);
++    llama_backend_free();
++    if (keep_path.empty()) {
++        std::filesystem::remove(path);
++    }
++    if (n_fail > 0) {
++        printf("test-mtmd-park: %d FAILED\n", n_fail);
++        return 1;
++    }
++    printf("test-mtmd-park: OK\n");
++    return 0;
++}
 diff --git a/tests/test-park-state.cpp b/tests/test-park-state.cpp
 new file mode 100644
 index 000000000..36b53fe91
@@ -13838,8 +14102,273 @@ index 000000000..36b53fe91
 +    }
 +    return n_fail == 0 ? 0 : 1;
 +}
+diff --git a/tools/mtmd/clip.cpp b/tools/mtmd/clip.cpp
+index 6c74c7048..55ab9bf02 100644
+--- a/tools/mtmd/clip.cpp
++++ b/tools/mtmd/clip.cpp
+@@ -176,8 +176,18 @@ struct clip_ctx {
+ 
+     bool support_batch = false;
+ 
++    // dual-buffer fork, llama_park (clip_park): while parked the weights are in host memory and it computes on the CPU;
++    // the device to return to, the size of its weight buffer there, and whether its compute buffers were reserved
++    ggml_backend_dev_t park_dev      = nullptr;
++    size_t             park_dev_size = 0;
++    bool               park_warm     = false;
++    ggml_backend_sched_eval_callback cb_eval = nullptr;
++    void *                           cb_eval_user_data = nullptr;
++
+     clip_ctx(clip_context_params & ctx_params) {
+         flash_attn_type = ctx_params.flash_attn_type;
++        cb_eval           = ctx_params.cb_eval;
++        cb_eval_user_data = ctx_params.cb_eval_user_data;
+         no_alloc = ctx_params.no_alloc;
+         backend_cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+         if (!backend_cpu) {
+@@ -5203,6 +5213,163 @@ void clip_free(clip_ctx * ctx) {
+     delete ctx;
+ }
+ 
++// dual-buffer fork, llama_park: a new scheduler for the backends of the context (the old one and its compute buffers go)
++static void clip_park_sched(clip_ctx * ctx) {
++    ctx->sched.reset();
++    ctx->sched.reset(ggml_backend_sched_new(ctx->backend_ptrs.data(), ctx->backend_buft.data(), ctx->backend_ptrs.size(), ctx->max_nodes, false, true));
++    if (ctx->cb_eval != nullptr) {
++        ggml_backend_sched_set_eval_callback(ctx->sched.get(), ctx->cb_eval, ctx->cb_eval_user_data);
++    }
++    ctx->is_allocated = false;
++}
++
++// the weights of the context, each with its offset in the weight buffer; false if one is not a plain tensor of it
++static bool clip_park_tensors(clip_ctx * ctx, std::vector<std::pair<ggml_tensor *, size_t>> & out) {
++    ggml_backend_buffer_t buf = ctx->buf.get();
++    const char * base = (const char *) ggml_backend_buffer_get_base(buf);
++    for (ggml_tensor * t = ggml_get_first_tensor(ctx->ctx_data.get()); t != nullptr; t = ggml_get_next_tensor(ctx->ctx_data.get(), t)) {
++        if (t->data == nullptr) {
++            continue;
++        }
++        if (t->view_src != nullptr || t->buffer != buf) {
++            LOG_ERR("%s: the weight %s is not a tensor of the weight buffer\n", __func__, t->name);
++            return false;
++        }
++        out.emplace_back(t, (size_t) ((const char *) t->data - base));
++    }
++    return true;
++}
++
++bool clip_park(clip_ctx * ctx, bool park, size_t * bytes_moved) {
++    if (bytes_moved) {
++        *bytes_moved = 0;
++    }
++    if (ctx == nullptr || !ctx->buf || ctx->no_alloc) {
++        return true;
++    }
++    const bool parked = ctx->park_dev != nullptr;
++    if (park == parked || (park && ctx->backend == ctx->backend_cpu)) {
++        return true; // there already, or never on a device
++    }
++    std::vector<std::pair<ggml_tensor *, size_t>> tensors;
++    if (!clip_park_tensors(ctx, tensors)) {
++        return false;
++    }
++    ggml_backend_buffer_type_t buft_cpu = ggml_backend_get_default_buffer_type(ctx->backend_cpu);
++    size_t moved = 0;
++
++    if (park) {
++        // the weights to host memory (as a CPU instance loads them), then the device buffer, the compute buffers and the
++        // backend go; the offsets in the buffer stay (the device alignment is a multiple of the host one)
++        ggml_backend_t dev_backend = ctx->backend;
++        ggml_backend_synchronize(dev_backend);
++        const size_t size = ggml_backend_buffer_get_size(ctx->buf.get());
++        ggml_backend_buffer_t host = ggml_backend_buft_alloc_buffer(buft_cpu, size);
++        if (host == nullptr) {
++            LOG_ERR("%s: no host memory for the %.2f MiB of the projector weights\n", __func__, size / 1048576.0);
++            return false;
++        }
++        char * base = (char *) ggml_backend_buffer_get_base(host);
++        for (auto & [t, off] : tensors) {
++            ggml_backend_tensor_get(t, base + off, 0, ggml_nbytes(t));
++            moved += ggml_nbytes(t);
++        }
++        for (auto & [t, off] : tensors) {
++            t->buffer = host;
++            t->data   = base + off;
++        }
++        ggml_backend_buffer_set_usage(host, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        ctx->park_dev      = ggml_backend_get_device(dev_backend);
++        ctx->park_dev_size = size;
++        ctx->park_warm     = ctx->is_allocated;
++        ctx->buf.reset(host);
++        ctx->sched.reset();
++        ctx->backend      = ctx->backend_cpu;
++        ctx->backend_ptrs = { ctx->backend_cpu };
++        ctx->backend_buft = { buft_cpu };
++        ggml_backend_free(dev_backend);
++        clip_park_sched(ctx);
++    } else {
++        // the backend and the weights back on the device; with the compute buffers of the load reserved again when it had
++        // them; on a failure all of it goes and the context stays on the CPU as it was
++        ggml_backend_t dev_backend = ggml_backend_dev_init(ctx->park_dev, nullptr);
++        if (dev_backend == nullptr) {
++            LOG_ERR("%s: the backend of %s did not start\n", __func__, ggml_backend_dev_name(ctx->park_dev));
++            return false;
++        }
++        ggml_backend_buffer_type_t buft_dev = ggml_backend_get_default_buffer_type(dev_backend);
++        ggml_backend_buffer_t dev = ggml_backend_buft_alloc_buffer(buft_dev, ctx->park_dev_size);
++        if (dev == nullptr) {
++            LOG_ERR("%s: no device memory for the %.2f MiB of the projector weights\n", __func__, ctx->park_dev_size / 1048576.0);
++            ggml_backend_free(dev_backend);
++            return false;
++        }
++        ggml_backend_buffer_t host = ctx->buf.get();
++        char * hbase = (char *) ggml_backend_buffer_get_base(host);
++        char * dbase = (char *) ggml_backend_buffer_get_base(dev);
++        for (auto & [t, off] : tensors) {
++            t->buffer = nullptr;
++            t->data   = nullptr;
++            ggml_backend_tensor_alloc(dev, t, dbase + off);
++            ggml_backend_tensor_set(t, hbase + off, 0, ggml_nbytes(t));
++            moved += ggml_nbytes(t);
++        }
++        ggml_backend_buffer_set_usage(dev, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        ctx->sched.reset();
++        ctx->backend      = dev_backend;
++        ctx->backend_ptrs = { dev_backend, ctx->backend_cpu };
++        ctx->backend_buft = { buft_dev, buft_cpu };
++        clip_park_sched(ctx);
++        bool ok = true;
++        if (ctx->park_warm) {
++            try {
++                auto batch = clip_model_loader::get_dummy_batch(*ctx);
++                ggml_cgraph * gf = clip_get_graph_builder(ctx, batch)->build();
++                ok = ggml_backend_sched_reserve(ctx->sched.get(), gf);
++            } catch (const std::exception & e) {
++                LOG_ERR("%s: %s\n", __func__, e.what());
++                ok = false;
++            }
++            ctx->is_allocated = ok;
++        }
++        if (!ok) {
++            LOG_ERR("%s: the compute buffers of the projector did not fit the device, it stays on the CPU\n", __func__);
++            ggml_backend_synchronize(dev_backend);
++            for (auto & [t, off] : tensors) {
++                t->buffer = host;
++                t->data   = hbase + off;
++            }
++            ctx->sched.reset();
++            ctx->backend      = ctx->backend_cpu;
++            ctx->backend_ptrs = { ctx->backend_cpu };
++            ctx->backend_buft = { buft_cpu };
++            ggml_backend_buffer_free(dev);
++            ggml_backend_free(dev_backend);
++            clip_park_sched(ctx);
++            return false;
++        }
++        ggml_backend_synchronize(dev_backend);
++        ctx->buf.reset(dev);
++        ctx->park_dev = nullptr;
++    }
++    if (bytes_moved) {
++        *bytes_moved = moved;
++    }
++    return true;
++}
++
++bool clip_is_parked(const clip_ctx * ctx) {
++    return ctx != nullptr && ctx->park_dev != nullptr;
++}
++
++bool clip_can_park(clip_ctx * ctx) {
++    if (ctx == nullptr || !ctx->buf || ctx->no_alloc) {
++        return true;
++    }
++    std::vector<std::pair<ggml_tensor *, size_t>> tensors;
++    return clip_park_tensors(ctx, tensors);
++}
++
+ const char * clip_patch_merge_type(const struct clip_ctx * ctx) {
+     return ctx->model.hparams.mm_patch_merge_type == PATCH_MERGE_SPATIAL_UNPAD ? "spatial_unpad" : "flat";
+ }
+diff --git a/tools/mtmd/clip.h b/tools/mtmd/clip.h
+index 6c8dcf31c..c434ae9d1 100644
+--- a/tools/mtmd/clip.h
++++ b/tools/mtmd/clip.h
+@@ -75,6 +75,13 @@ int clip_get_image_max_tokens(const struct clip_ctx * ctx);
+ 
+ void clip_free(struct clip_ctx * ctx);
+ 
++// dual-buffer fork, llama_park: park = the weights to host memory, the device buffers and the GPU backend freed (it
++// computes on the CPU); unpark = back on the same device. False (nothing changed) on a failure; bytes_moved: the weights copied
++bool clip_park(struct clip_ctx * ctx, bool park, size_t * bytes_moved);
++bool clip_is_parked(const struct clip_ctx * ctx);
++// whether clip_park can move its weights (each a plain tensor of its weight buffer)
++bool clip_can_park(struct clip_ctx * ctx);
++
+ // TODO: should be enum, not string
+ const char * clip_patch_merge_type(const struct clip_ctx * ctx);
+ 
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index 990ca042c..c80518372 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -1307,6 +1307,38 @@ void mtmd_free(mtmd_context * ctx) {
+     delete ctx;
+ }
+ 
++int32_t mtmd_park(mtmd_context * ctx, bool park, size_t * bytes_moved) {
++    if (bytes_moved) {
++        *bytes_moved = 0;
++    }
++    if (ctx == nullptr) {
++        return 0;
++    }
++    if (ctx->ctx_gen_a != nullptr) {
++        return 1; // its generation states live on the device beside it
++    }
++    if (!clip_can_park(ctx->ctx_v) || !clip_can_park(ctx->ctx_a)) {
++        return 1; // a weight outside its weight buffer: not in place
++    }
++    clip_ctx * parts[] = { ctx->ctx_v, ctx->ctx_a };
++    size_t moved = 0;
++    for (size_t i = 0; i < 2; i++) {
++        size_t b = 0;
++        if (!clip_park(parts[i], park, &b)) {
++            // the parts done go back: all or nothing
++            for (size_t j = 0; j < i; j++) {
++                clip_park(parts[j], !park, nullptr);
++            }
++            return -1;
++        }
++        moved += b;
++    }
++    if (bytes_moved) {
++        *bytes_moved = moved;
++    }
++    return 0;
++}
++
+ std::vector<std::vector<const mtmd_bitmap *>> mtmd_group_mergeable_bitmaps(std::vector<mtmd_internal_part> & parts, int n_merge) {
+     std::vector<std::vector<const mtmd_bitmap *>> output;
+     for (size_t i = 0; i < parts.size(); i++) {
+diff --git a/tools/mtmd/mtmd.h b/tools/mtmd/mtmd.h
+index 27763563c..d29130478 100644
+--- a/tools/mtmd/mtmd.h
++++ b/tools/mtmd/mtmd.h
+@@ -147,6 +147,12 @@ MTMD_API mtmd_context * mtmd_init_from_file(const char * mmproj_fname,
+ 
+ MTMD_API void mtmd_free(mtmd_context * ctx);
+ 
++// dual-buffer fork, llama_park: the projector's device part in place, without loading it again. park: its weights to
++// host memory, its device buffers and GPU backend freed (it computes on the CPU while parked); unpark: back on the device
++// it came from, with the compute buffers it had. All or nothing: returns 0 done, 1 not possible for this projector
++// (an audio generation part, or a weight outside its weight buffer; nothing changed), -1 failed (nothing changed). bytes_moved: the weights copied
++MTMD_API int32_t mtmd_park(mtmd_context * ctx, bool park, size_t * bytes_moved);
++
+ // whether we need to set non-causal mask before llama_decode
+ // if chunk is nullptr, we assume the default case where chunk is an image chunk
+ MTMD_API bool mtmd_decode_use_non_causal(const mtmd_context * ctx, const mtmd_input_chunk * chunk);
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 4596e788b..6d5acbbf6 100644
+index 4596e788b..3d5b0238e 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -330,6 +330,7 @@ struct server_slot {
@@ -13850,17 +14379,18 @@ index 4596e788b..6d5acbbf6 100644
  
      stop_type stop;
  
-@@ -1027,6 +1028,9 @@ public:
+@@ -1027,6 +1028,10 @@ public:
  
      mtmd_context * mctx = nullptr;
      mtmd_helper_cap mtmd_cap = {};
 +    // dual-buffer fork, llama_park: the projector parameters, to load it again on the CPU (parked) or the device (unparked)
 +    mtmd_context_params mparams_park = {};
 +    bool                mparams_park_set = false;
++    int                 mctx_park_mode   = 0; // the projector while the model is parked: 0 on its device, 1 parked in place (mtmd_park), 2 loaded again on the CPU
      // note: video_params.ffmpeg_bin_dir points into params_base, which outlives this struct
      mtmd_helper_init_opt init_opt = mtmd_helper_init_opt_default();
      const llama_vocab * vocab = nullptr;
-@@ -1287,6 +1291,9 @@ private:
+@@ -1287,6 +1292,9 @@ private:
                              if (i < params_base.fit_params_target.size()) {
                                  SRV_DBG("[mtmd] adding %.2f MiB to fit_params_target for device %s\n", size / (1024.0 * 1024.0), ggml_backend_dev_name(dev));
                                  params_base.fit_params_target[i] += size;
@@ -13870,7 +14400,7 @@ index 4596e788b..6d5acbbf6 100644
                              }
                              break;
                          }
-@@ -1397,6 +1404,11 @@ private:
+@@ -1397,6 +1405,12 @@ private:
                  SRV_ERR("failed to load multimodal model, '%s'\n", mmproj_path.c_str());
                  return false;
              }
@@ -13879,10 +14409,11 @@ index 4596e788b..6d5acbbf6 100644
 +            mparams_park.progress_callback_user_data = nullptr;
 +            mparams_park.warmup                      = false;
 +            mparams_park_set = true;
++            mctx_park_mode   = 0;
              SRV_INF("loaded multimodal model, '%s'\n", mmproj_path.c_str());
  
              init_opt.video_params.fps_target = params_base.video_fps;
-@@ -3178,6 +3190,102 @@ private:
+@@ -3178,6 +3192,157 @@ private:
                  {
                      // do nothing
                  } break;
@@ -13922,33 +14453,84 @@ index 4596e788b..6d5acbbf6 100644
 +                        res->demoted = llama_park_demoted_bytes(ctx_tgt);
 +                        res->host_uncharged = llama_backend_host_uncharged();
 +                        const char * now = llama_active_device(ctx_tgt);
-+                        // the projector follows the model to its new device
-+                        if (res->success && now && from != now && mctx && mparams_park_set && mparams_park.use_gpu) {
-+                            mtmd_context_params p = mparams_park;
-+                            p.device = ggml_backend_dev_by_name(now);
-+                            mtmd_free(mctx);
-+                            mctx = mtmd_init_from_file(params_base.mmproj.path.c_str(), model_tgt, p);
-+                            for (auto & slot : slots) {
-+                                slot.mctx = mctx;
-+                            }
-+                            if (!mctx) {
-+                                SRV_ERR("move: loading the projector on %s failed\n", now);
-+                                res->success = false;
-+                                res->message = "the projector did not load on the new device";
++                        // the projector follows the model to its new device (also when the model was parked: the move unparks it)
++                        if (res->success && now && (from != now || mctx_park_mode != 0) && mctx && mparams_park_set && mparams_park.use_gpu) {
++                            if (from == now && mctx_park_mode == 1 && mtmd_park(mctx, false, nullptr) == 0) {
++                                SRV_INF("move: the projector is on %s now, in place\n", now);
 +                            } else {
-+                                SRV_INF("move: the projector is on %s now\n", now);
++                                mtmd_context_params p = mparams_park;
++                                p.device = ggml_backend_dev_by_name(now);
++                                mtmd_free(mctx);
++                                mctx = mtmd_init_from_file(params_base.mmproj.path.c_str(), model_tgt, p);
++                                for (auto & slot : slots) {
++                                    slot.mctx = mctx;
++                                }
++                                if (!mctx) {
++                                    SRV_ERR("move: loading the projector on %s failed\n", now);
++                                    res->success = false;
++                                    res->message = "the projector did not load on the new device";
++                                } else {
++                                    SRV_INF("move: the projector is on %s now\n", now);
++                                }
 +                            }
++                            mctx_park_mode = 0;
 +                        }
 +                    } else {
 +                        const bool to_park = task.type == SERVER_TASK_TYPE_PARK;
-+                        res->success = llama_park(ctx_tgt, to_park);
-+                        if (!res->success && !to_park) {
-+                            res->message = std::string("the unpark failed, the model stays parked: ") + llama_move_device_error(ctx_tgt);
++                        const bool mm = mctx && mparams_park_set && mparams_park.use_gpu;
++                        // how the projector leaves the device: in place (its weights to host memory and back, no reload),
++                        // unless a slot keeps an audio stream, a realtime or a TTS state of it (they live on its device) or the
++                        // projector has an audio generation part: then it is loaded again on the CPU; the unpark undoes the same way
++                        int mm_mode = 0; // what this task does with it: 0 nothing, 1 in place, 2 loaded again
++                        if (mm && to_park && mctx_park_mode == 0) {
++                            bool mm_states = false;
++                            for (const server_slot & slot : slots) {
++                                mm_states = mm_states || slot.audio_stream || slot.rt || slot.tts.is_supported();
++                            }
++                            mm_mode = mm_states ? 2 : 1;
++                        } else if (mm && !to_park) {
++                            mm_mode = mctx_park_mode;
++                        }
++                        size_t mm_bytes = 0;
++                        double mm_ms    = 0.0;
++                        bool   mm_ok    = true;
++                        if (mm_mode == 1) {
++                            // first the projector: at the unpark its device memory is back before the flex layers of the model
++                            // take the free memory (as at the load); a failure leaves the model where it is
++                            const int64_t t_mm = ggml_time_us();
++                            const int32_t rc = mtmd_park(mctx, to_park, &mm_bytes);
++                            mm_ms = (ggml_time_us() - t_mm) / 1000.0;
++                            if (rc == 1 && to_park) {
++                                mm_mode = 2; // not in place for this projector: loaded again
++                            } else if (rc != 0) {
++                                mm_ok = false;
++                            }
++                        }
++                        if (!mm_ok) {
++                            res->success = false;
++                            res->message = to_park ? "the park failed: the projector did not go to host memory, the model stays on the device"
++                                                   : "the unpark failed, the model stays parked: the projector did not fit back on the device";
++                            SRV_ERR("park: %s\n", res->message.c_str());
++                        } else {
++                            res->success = llama_park(ctx_tgt, to_park);
++                            if (!res->success && !to_park) {
++                                res->message = std::string("the unpark failed, the model stays parked: ") + llama_move_device_error(ctx_tgt);
++                            }
++                            if (mm_mode == 1) {
++                                if (res->success) {
++                                    mctx_park_mode = to_park ? 1 : 0;
++                                    SRV_INF("park: the projector is on the %s now, in place (no reload): %.2f MiB of weights copied in %.1f ms\n",
++                                        to_park ? "CPU" : "device", mm_bytes / 1048576.0, mm_ms);
++                                } else if (mtmd_park(mctx, !to_park, nullptr) != 0) {
++                                    // the model did not move: the projector goes back where it was
++                                    SRV_ERR("park: the projector did not go back to the %s after the failed %s\n", to_park ? "device" : "CPU", to_park ? "park" : "unpark");
++                                }
++                            }
 +                        }
 +                        res->demoted = llama_park_demoted_bytes(ctx_tgt);
 +                        res->host_uncharged = llama_backend_host_uncharged();
-+                        // the projector on the device: loaded again on the CPU while parked, back on the device after
-+                        if (res->success && mctx && mparams_park_set && mparams_park.use_gpu) {
++                        // loaded again: on the CPU while parked, back on the device after
++                        if (res->success && mm_mode == 2) {
 +                            mtmd_context_params p = mparams_park;
 +                            p.use_gpu = !to_park;
 +                            const int64_t t_mm = ggml_time_us();
@@ -13968,10 +14550,14 @@ index 4596e788b..6d5acbbf6 100644
 +                                for (auto & slot : slots) {
 +                                    slot.mctx = mctx;
 +                                }
-+                                SRV_INF("park: the projector is on the %s now (%.1f ms)\n", to_park ? "CPU" : "device", (ggml_time_us() - t_mm) / 1000.0);
++                                mctx_park_mode = to_park ? 2 : 0;
++                                SRV_INF("park: the projector is on the %s now, loaded again from the file (%.1f ms)\n", to_park ? "CPU" : "device", (ggml_time_us() - t_mm) / 1000.0);
 +                            } else {
 +                                SRV_ERR("park: loading the projector on the %s failed%s\n", to_park ? "CPU" : "device", to_park ? ", it stays on the device" : "");
 +                                res->success = to_park; // without a projector after an unpark the media requests fail
++                                if (!to_park) {
++                                    mctx_park_mode = 0;
++                                }
 +                            }
 +                        }
 +                    }
@@ -13985,7 +14571,7 @@ index 4596e788b..6d5acbbf6 100644
              case SERVER_TASK_TYPE_METRICS:
                  {
                      int n_processing_slots = 0;
-@@ -4341,6 +4449,7 @@ private:
+@@ -4341,6 +4506,7 @@ private:
                          metrics.add_prompt_cached(n_past);
  
                          slot.prompt.tokens.keep_first(n_past);
@@ -13993,7 +14579,7 @@ index 4596e788b..6d5acbbf6 100644
  
                          // this is to signal the client that the request has started processing
                          if (slot.task->params.stream) {
-@@ -4372,6 +4481,12 @@ private:
+@@ -4372,6 +4538,12 @@ private:
  
                      slot.mem.seq_rm(slot.id, p0, -1);
  
@@ -14006,7 +14592,7 @@ index 4596e788b..6d5acbbf6 100644
                      // shared prompt prefix: once it is processed, the children continue from it with their own prompt
                      bool wait_shared = false;
                      if (slot.task->n_tokens_shared > 0) {
-@@ -5858,6 +5973,63 @@ void server_routes::init_routes() {
+@@ -5858,6 +6030,63 @@ void server_routes::init_routes() {
          return res;
      };
  
