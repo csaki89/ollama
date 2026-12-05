@@ -241,13 +241,15 @@ func TestDualbufNumGPUZeroIsCPU(t *testing.T) {
 	if err != nil || g == nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	defer g.Release()
+	g.Release() // now: the model holds its place until then, its next request would wait for it
 	if g.Device != multimodel.DeviceCPU || m2.dualbuf.placement != multimodel.DeviceCPU || opts.NumGPU != 0 {
 		t.Fatalf("num_gpu 0: device %q placement %q num_gpu %d", g.Device, m2.dualbuf.placement, opts.NumGPU)
 	}
-	// without it the first GPU of its list
+	// without it the first GPU of its list (with a timeout: a held place fails the test instead of hanging it)
 	opts = api.DefaultOptions()
-	m3, _, g3, err := s.dualbufPrepare(context.Background(), m, nil, nil, &opts)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	m3, _, g3, err := s.dualbufPrepare(ctx, m, nil, nil, &opts)
 	if err != nil || g3 == nil || m3.dualbuf.placement != "gpu0" {
 		t.Fatalf("default: %+v %v", m3.dualbuf, err)
 	}
