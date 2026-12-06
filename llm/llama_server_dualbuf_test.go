@@ -637,3 +637,21 @@ func TestDualbufPatchMtmdPark(t *testing.T) {
 		}
 	}
 }
+
+// DECISIONS 141: a hybrid model's recurrent state parks with the K/V, the GPU backends release their runtime state at the
+// park (graph instances, pools, BLAS handles), the graph instances are limited, the hold log breaks the buffers down
+func TestDualbufPatchParkRuntime(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-memory-recurrent.cpp":  {"bool llama_memory_recurrent::park_rs(bool to_park, size_t * bytes)", "ggml_backend_cpu_buffer_reserve"},
+		"src/llama-context.cpp":           {"rs->park_rs(true, &b)", "rs->park_rs(false, &b)", `"ggml_backend_release"`, "park_rebuild_log();", "not the model's (with VMM)"},
+		"ggml/src/ggml-cuda/ggml-cuda.cu": {"static int ggml_backend_cuda_release(", `"GGML_CUDA_GRAPH_MAX_INSTANCES"`, "buf_weights_mib=", "rb_inst_us="},
+		"ggml/src/ggml-cuda/common.cuh":   {"void graph_limit(const void * keep, int64_t time_now)"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
