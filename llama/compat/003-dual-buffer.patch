@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel 2da417aa1): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down
+multimodel (csaki89/llama.cpp multimodel 1501971b5): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the graph instance limit is off by default (GGML_CUDA_GRAPH_MAX_INSTANCES=0); the park line gives the K/V and the recurrent state their own times
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -252,10 +252,29 @@ index 4005275ca..cfbbbb37b 100644
  
      bool single_turn       = false; // single turn chat conversation
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index afb86338a..e2faac098 100644
+index afb86338a..9600a59b6 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
-@@ -370,6 +370,17 @@ extern "C" {
+@@ -69,6 +69,18 @@ extern "C" {
+     GGML_API ggml_backend_buffer_type_t     ggml_backend_buffer_get_type      (ggml_backend_buffer_t buffer);
+     GGML_API void                           ggml_backend_buffer_reset         (ggml_backend_buffer_t buffer);
+ 
++    // dual-buffer fork (llama.cpp docs/DECISIONS.md 64): what a buffer is for, and the live buffers of the process, so that a
++    // park can name everything it leaves on a device. The label is the buffer's role ("K/V", "recurrent state", ...; empty: the
++    // usage names it); the owner is what made it (the thread's owner scope at the allocation: "model", "MTP context", ...).
++    GGML_API void                           ggml_backend_buffer_set_label     (ggml_backend_buffer_t buffer, const char * label);
++    GGML_API const char *                   ggml_backend_buffer_get_label     (ggml_backend_buffer_t buffer);
++    GGML_API const char *                   ggml_backend_buffer_get_owner     (ggml_backend_buffer_t buffer);
++    // the owner of the buffers this thread makes from now on (NULL: none); returns the previous one
++    GGML_API const char *                   ggml_backend_buffer_owner_scope   (const char * owner);
++    // every live buffer of the process (not the multi buffers, their parts are listed); the callback must not make or free buffers
++    typedef void (*ggml_backend_buffer_visit_t)(ggml_backend_buffer_t buffer, void * user_data);
++    GGML_API void                           ggml_backend_buffer_visit_live    (ggml_backend_buffer_visit_t visit, void * user_data);
++
+     // tensor copy between different backends
+     GGML_API void ggml_backend_tensor_copy  (const struct ggml_tensor * src, struct ggml_tensor * dst);
+     GGML_API void ggml_backend_tensor_copy_n(const struct ggml_tensor * const * srcs, struct ggml_tensor * const * dsts, size_t n_tensors);
+@@ -370,6 +382,17 @@ extern "C" {
      GGML_API void                 ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node, ggml_backend_t backend);
      GGML_API ggml_backend_t       ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node);
  
@@ -273,7 +292,7 @@ index afb86338a..e2faac098 100644
      // Split graph without allocating it
      GGML_API void                 ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
  
-@@ -472,6 +483,11 @@ extern "C" {
+@@ -472,6 +495,11 @@ extern "C" {
      // CPU buffer types are always available
      GGML_API ggml_backend_buffer_t      ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size);
      GGML_API ggml_backend_buffer_type_t ggml_backend_cpu_buffer_type(void);
@@ -285,6 +304,20 @@ index afb86338a..e2faac098 100644
  
  #ifdef  __cplusplus
  }
+diff --git a/ggml/src/ggml-backend-impl.h b/ggml/src/ggml-backend-impl.h
+index 545880b06..02701c2fb 100644
+--- a/ggml/src/ggml-backend-impl.h
++++ b/ggml/src/ggml-backend-impl.h
+@@ -84,6 +84,9 @@ extern "C" {
+         void * context;
+         size_t size;
+         enum ggml_backend_buffer_usage usage;
++        // dual-buffer fork (llama.cpp docs/DECISIONS.md 64): its role and its maker (ggml_backend_buffer_set_label, owner scope)
++        char label[48];
++        char owner[32];
+     };
+ 
+     GGML_API ggml_backend_buffer_t ggml_backend_buffer_init(
 diff --git a/ggml/src/ggml-backend-reg.cpp b/ggml/src/ggml-backend-reg.cpp
 index 4e9681c9f..03dc485bb 100644
 --- a/ggml/src/ggml-backend-reg.cpp
@@ -347,18 +380,21 @@ index 4e9681c9f..03dc485bb 100644
      }
  }
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 3520b4349..83ca2e102 100644
+index 3520b4349..a3448bc8d 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -20,6 +20,7 @@
+@@ -20,7 +20,10 @@
  #include <stdlib.h>
  #include <string.h>
  #include <algorithm>
 +#include <string>
++#include <mutex>
  #include <unordered_map>
++#include <unordered_set>
  #include <vector>
  
-@@ -28,6 +29,11 @@
+ #ifdef __APPLE__
+@@ -28,6 +31,11 @@
  #include <sys/sysctl.h>
  #endif
  
@@ -370,7 +406,92 @@ index 3520b4349..83ca2e102 100644
  
  // backend buffer type
  
-@@ -1193,6 +1199,10 @@ struct ggml_backend_sched {
+@@ -233,6 +241,18 @@ ggml_backend_dev_t ggml_backend_buft_get_device(ggml_backend_buffer_type_t buft)
+ 
+ // backend buffer
+ 
++// dual-buffer fork (llama.cpp docs/DECISIONS.md 64): the live buffers of the process and the owner scope of the thread (a park
++// lists what it leaves on a device). The set is never destroyed (buffers can be freed during static destruction).
++static std::mutex & ggml_backend_live_mutex() {
++    static std::mutex * m = new std::mutex();
++    return *m;
++}
++static std::unordered_set<ggml_backend_buffer_t> & ggml_backend_live_set() {
++    static auto * s = new std::unordered_set<ggml_backend_buffer_t>();
++    return *s;
++}
++static thread_local const char * ggml_backend_owner_tls = nullptr;
++
+ ggml_backend_buffer_t ggml_backend_buffer_init(
+                ggml_backend_buffer_type_t buft,
+         struct ggml_backend_buffer_i      iface,
+@@ -243,12 +263,53 @@ ggml_backend_buffer_t ggml_backend_buffer_init(
+         /* .buft      = */ buft,
+         /* .context   = */ context,
+         /* .size      = */ size,
+-        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY
++        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY,
++        /* .label     = */ {},
++        /* .owner     = */ {},
+     };
++    if (ggml_backend_owner_tls) {
++        snprintf(buffer->owner, sizeof(buffer->owner), "%s", ggml_backend_owner_tls);
++    }
++    {
++        std::lock_guard<std::mutex> lock(ggml_backend_live_mutex());
++        ggml_backend_live_set().insert(buffer);
++    }
+ 
+     return buffer;
+ }
+ 
++void ggml_backend_buffer_set_label(ggml_backend_buffer_t buffer, const char * label) {
++    if (buffer) {
++        snprintf(buffer->label, sizeof(buffer->label), "%s", label ? label : "");
++    }
++}
++
++const char * ggml_backend_buffer_get_label(ggml_backend_buffer_t buffer) {
++    return buffer ? buffer->label : "";
++}
++
++const char * ggml_backend_buffer_get_owner(ggml_backend_buffer_t buffer) {
++    return buffer ? buffer->owner : "";
++}
++
++const char * ggml_backend_buffer_owner_scope(const char * owner) {
++    const char * prev = ggml_backend_owner_tls;
++    ggml_backend_owner_tls = owner;
++    return prev;
++}
++
++void ggml_backend_buffer_visit_live(ggml_backend_buffer_visit_t visit, void * user_data) {
++    if (!visit) {
++        return;
++    }
++    std::lock_guard<std::mutex> lock(ggml_backend_live_mutex());
++    for (ggml_backend_buffer_t b : ggml_backend_live_set()) {
++        if (!ggml_backend_buffer_is_multi_buffer(b)) {
++            visit(b, user_data);
++        }
++    }
++}
++
+ const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
+     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
+ }
+@@ -258,6 +319,10 @@ void ggml_backend_buffer_free(ggml_backend_buffer_t buffer) {
+         return;
+     }
+ 
++    {
++        std::lock_guard<std::mutex> lock(ggml_backend_live_mutex());
++        ggml_backend_live_set().erase(buffer);
++    }
+     if (buffer->iface.free_buffer != NULL) {
+         buffer->iface.free_buffer(buffer);
+     }
+@@ -1193,6 +1258,10 @@ struct ggml_backend_sched {
      ggml_backend_buffer_type_t bufts[GGML_SCHED_MAX_BACKENDS];
      ggml_gallocr_t galloc;
  
@@ -381,7 +502,7 @@ index 3520b4349..83ca2e102 100644
      // hash map of the nodes in the graph
      struct ggml_hash_set  hash_set;
      int                 * hv_tensor_backend_ids; // [hash_set.size]
-@@ -1237,6 +1247,13 @@ struct ggml_backend_sched {
+@@ -1237,6 +1306,13 @@ struct ggml_backend_sched {
  
      bool op_offload;
  
@@ -395,7 +516,7 @@ index 3520b4349..83ca2e102 100644
      int debug;
  
      // graph size of the current and the previous scheduling, used by the realloc callback and for debugging
-@@ -1374,14 +1391,28 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
+@@ -1374,14 +1450,28 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
              }
              if (src->buffer != NULL && src->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
                  int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
@@ -425,7 +546,7 @@ index 3520b4349..83ca2e102 100644
                  }
                  SET_CAUSE(tensor, "1.wgt%d", i);
                  return src_backend_id;
-@@ -2112,6 +2143,19 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2112,6 +2202,19 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
      // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
      // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
      if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
@@ -445,7 +566,7 @@ index 3520b4349..83ca2e102 100644
          ggml_backend_synchronize(input_backend);
          if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
              ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
-@@ -2122,17 +2166,88 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2122,17 +2225,88 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
      }
  }
  
@@ -534,7 +655,7 @@ index 3520b4349..83ca2e102 100644
          // ensure the previous split's async work has completed before we start
          // this split, the allocator may have reused buffer regions across splits
          if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
-@@ -2145,6 +2260,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2145,6 +2319,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
          // copy the input tensors to the split backend
          // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
@@ -542,7 +663,7 @@ index 3520b4349..83ca2e102 100644
          for (int input_id = 0; input_id < split->n_inputs; input_id++) {
              if (!ggml_backend_sched_is_host_weight(split->inputs[input_id])) {
                  ggml_backend_sched_copy_input(sched, split, split->inputs[input_id]);
-@@ -2156,11 +2272,38 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2156,11 +2331,38 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
              }
          }
  
@@ -581,7 +702,7 @@ index 3520b4349..83ca2e102 100644
          } else {
              // similar to ggml_backend_compare_graph_backend
              for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
-@@ -2203,6 +2346,52 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2203,6 +2405,52 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          prev_backend_id = split_backend_id;
      }
  
@@ -634,7 +755,7 @@ index 3520b4349..83ca2e102 100644
      return GGML_STATUS_SUCCESS;
  }
  
-@@ -2232,6 +2421,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2232,6 +2480,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
      sched->n_backends = n_backends;
      sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
  
@@ -649,7 +770,7 @@ index 3520b4349..83ca2e102 100644
      // initialize hash table
      // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
      sched->hash_set    = ggml_hash_set_new(graph_size);
-@@ -2289,6 +2486,7 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2289,6 +2545,7 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
      }
      ggml_gallocr_free(sched->galloc);
      ggml_free(sched->ctx);
@@ -657,7 +778,31 @@ index 3520b4349..83ca2e102 100644
      ggml_hash_set_free(&sched->hash_set);
      for (int i = 0; i < sched->splits_capacity; i++) {
          free(sched->splits[i].inputs);
-@@ -2467,6 +2665,29 @@ void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct gg
+@@ -2445,7 +2702,10 @@ ggml_backend_t ggml_backend_sched_get_backend(ggml_backend_sched_t sched, int i)
+ ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched_t sched, ggml_backend_t backend) {
+     GGML_ASSERT(sched);
+     int backend_index = ggml_backend_sched_backend_id(sched, backend);
+-    GGML_ASSERT(backend_index >= 0 && backend_index < sched->n_backends);
++    if (backend_index < 0) {
++        return NULL; // dual-buffer fork: not one of its backends (a parked scheduler has the host backends only)
++    }
++    GGML_ASSERT(backend_index < sched->n_backends);
+ 
+     return sched->bufts[backend_index];
+ }
+@@ -2453,7 +2713,10 @@ ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched
+ size_t ggml_backend_sched_get_buffer_size(ggml_backend_sched_t sched, ggml_backend_t backend) {
+     GGML_ASSERT(sched);
+     int backend_index = ggml_backend_sched_backend_id(sched, backend);
+-    GGML_ASSERT(backend_index >= 0 && backend_index < sched->n_backends);
++    if (backend_index < 0) {
++        return 0; // dual-buffer fork: not one of its backends (a parked scheduler has the host backends only)
++    }
++    GGML_ASSERT(backend_index < sched->n_backends);
+ 
+     return ggml_gallocr_get_buffer_size(sched->galloc, backend_index);
+ }
+@@ -2467,6 +2730,29 @@ void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct gg
      sched->is_reset = false;
  }
  
@@ -687,7 +832,7 @@ index 3520b4349..83ca2e102 100644
  ggml_backend_t ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node) {
      GGML_ASSERT(sched);
      int backend_index = tensor_backend_id(node);
-@@ -2891,6 +3112,84 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
+@@ -2891,6 +3177,84 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
      return &ggml_backend_cpu_buffer_type;
  }
  
@@ -808,7 +953,7 @@ index 60c4747b9..dee4a8177 100644
      }
      // Wait for GPU writes before releasing the CPU mapping and descriptor buffers.
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index bc83ea375..ed975dea8 100644
+index bc83ea375..94ad62378 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -1207,11 +1207,20 @@ const ggml_cuda_device_info & ggml_cuda_info();
@@ -859,8 +1004,8 @@ index bc83ea375..ed975dea8 100644
 +};
 +void ggml_cuda_rebuild_add(int device, int kind, int64_t value);
 +
-+// the most graph instances a backend keeps (GGML_CUDA_GRAPH_MAX_INSTANCES, default 256, 0: no limit); above it the graphs
-+// idle for at least a second go, least recently used first
++// the most graph instances a backend keeps (GGML_CUDA_GRAPH_MAX_INSTANCES, default 0: no limit, DECISIONS 64); above it the
++// graphs idle for at least a second go, least recently used first, after the device is waited for
 +int ggml_cuda_graph_max_instances();
 +template <typename F>
 +static void ggml_cuda_hold_measured(int device, int kind, int count, F && f) {
@@ -895,7 +1040,7 @@ index bc83ea375..ed975dea8 100644
  #ifdef USE_CUDA_GRAPH
      // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
      // when the computation is split across CPU/GPU (e.g., with --n-cpu-moe)
-@@ -1494,11 +1544,56 @@ struct ggml_backend_cuda_context {
+@@ -1494,11 +1544,55 @@ struct ggml_backend_cuda_context {
          auto it = cuda_graphs.find(first_node_ptr);
          if (it == cuda_graphs.end()) {
              it = cuda_graphs.emplace(first_node_ptr, std::make_unique<ggml_cuda_graph>()).first;
@@ -932,11 +1077,10 @@ index bc83ea375..ed975dea8 100644
 +            return;
 +        }
 +        std::sort(idle.begin(), idle.end());
-+        for (int s = 0; s < GGML_CUDA_MAX_STREAMS; ++s) {
-+            if (streams[device][s] != nullptr) {
-+                CUDA_CHECK(cudaStreamSynchronize(streams[device][s]));
-+            }
-+        }
++        // DECISIONS 64: the whole device is waited for, not only this context's streams (the runtime may run a graph's
++        // branches on its own streams), and the evictions are counted in the log
++        CUDA_CHECK(cudaDeviceSynchronize());
++        GGML_LOG_INFO("%s: %d graphs (%zu instances) above the limit of %d, the idle ones go\n", __func__, (int) cuda_graphs.size(), total, cap);
 +        const size_t target = (size_t) cap * 3 / 4; // some room, not one eviction per new graph
 +        for (const auto & [t, key] : idle) {
 +            if (total <= target) {
@@ -952,7 +1096,7 @@ index bc83ea375..ed975dea8 100644
      // Check if any CUDA graph is enabled for this context (used by kernels that need to know
      // if graphs are in use without having access to the specific graph key)
      bool any_cuda_graph_enabled() const {
-@@ -1528,12 +1623,16 @@ struct ggml_backend_cuda_context {
+@@ -1528,12 +1622,16 @@ struct ggml_backend_cuda_context {
  
      ggml_cuda_stream_context concurrent_stream_context;
  
@@ -970,7 +1114,7 @@ index bc83ea375..ed975dea8 100644
          }
          return streams[device][stream];
      }
-@@ -1545,9 +1644,12 @@ struct ggml_backend_cuda_context {
+@@ -1545,9 +1643,12 @@ struct ggml_backend_cuda_context {
      cublasHandle_t cublas_handle() {
          if (cublas_handles[device][curr_stream_no] == nullptr) {
              ggml_cuda_set_device(device);
@@ -984,7 +1128,7 @@ index bc83ea375..ed975dea8 100644
  #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && (CUBLAS_VER_MAJOR > 11 || (CUBLAS_VER_MAJOR == 11 && CUBLAS_VER_MINOR >= 2))
              if (cublas_workspace_sizes[device] == 0) {
                  const int cc = ggml_cuda_info().devices[device].cc;
-@@ -1556,6 +1658,9 @@ struct ggml_backend_cuda_context {
+@@ -1556,6 +1657,9 @@ struct ggml_backend_cuda_context {
              CUDA_CHECK(cudaMalloc(&cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
              CUBLAS_CHECK(cublasSetWorkspace(cublas_handles[device][curr_stream_no], cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
  #endif
@@ -1040,7 +1184,7 @@ index 90a06b97b..b3ff00c65 100644
      } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32) {
          if (can_be_transposed) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9c467ce95..64ee87a36 100644
+index 9c467ce95..ffd66456c 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -88,6 +88,7 @@
@@ -1077,7 +1221,7 @@ index 9c467ce95..64ee87a36 100644
      // configure logging to stdout
      // CUBLAS_CHECK(cublasLoggerConfigure(1, 1, 0, nullptr));
  
-@@ -432,11 +445,182 @@ static ggml_cuda_device_info ggml_cuda_init() {
+@@ -432,11 +445,185 @@ static ggml_cuda_device_info ggml_cuda_init() {
      return info;
  }
  
@@ -1245,10 +1389,13 @@ index 9c467ce95..64ee87a36 100644
 +    ggml_cuda_rebuild[phys][kind] += value;
 +}
 +
++// DECISIONS 64: off by default (0). The limit evicted graphs in the middle of a long prompt (the ubatch with the output uses
++// the other graph result of the context, so all its splits are new graphs) and the hybrid model's process faulted on the GPU
++// right there; the instances held no measurable VRAM (hold ledger: 0 MiB at 78 and at 635 instances), and a park releases them
 +int ggml_cuda_graph_max_instances() {
 +    static const int cap = [] {
 +        const char * env = getenv("GGML_CUDA_GRAPH_MAX_INSTANCES");
-+        return env != nullptr ? std::max(0, atoi(env)) : 256;
++        return env != nullptr ? std::max(0, atoi(env)) : 0;
 +    }();
 +    return cap;
 +}
@@ -1260,7 +1407,7 @@ index 9c467ce95..64ee87a36 100644
  // #define DEBUG_CUDA_MALLOC
  
  // buffer pool for cuda (legacy)
-@@ -532,6 +716,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -532,6 +719,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
          size_t look_ahead_size = (size_t) (1.05 * size);
          look_ahead_size = 256 * ((look_ahead_size + 255)/256);
          ggml_cuda_set_device(device);
@@ -1268,7 +1415,7 @@ index 9c467ce95..64ee87a36 100644
          cudaError_t err = ggml_cuda_device_malloc(&ptr, look_ahead_size, device);
          if (err == cudaErrorMemoryAllocation) {
              (void)cudaGetLastError();
-@@ -541,6 +726,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -541,6 +729,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
              CUDA_CHECK(cudaDeviceSynchronize());
              clear_pool();
              invalidate_cuda_graphs();
@@ -1276,7 +1423,7 @@ index 9c467ce95..64ee87a36 100644
              err = ggml_cuda_device_malloc(&ptr, look_ahead_size, device);
              if (err == cudaSuccess) {
                  GGML_LOG_DEBUG(GGML_CUDA_NAME " pool[%d]: retry succeeded\n", device);
-@@ -549,6 +735,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -549,6 +738,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
          CUDA_CHECK(err);
          *actual_size = look_ahead_size;
          pool_size += look_ahead_size;
@@ -1288,7 +1435,7 @@ index 9c467ce95..64ee87a36 100644
  #ifdef DEBUG_CUDA_MALLOC
          GGML_LOG_INFO("%s[%d]: %d buffers, max_size = %u MB, pool_size = %u MB, requested %u MB\n", __func__, device, nnz,
                             (uint32_t)(max_size / 1024 / 1024), (uint32_t)(pool_size / 1024 / 1024), (uint32_t)(size / 1024 / 1024));
-@@ -570,6 +761,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -570,6 +764,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
          CUDA_CHECK(cudaFree(ptr));
          pool_size -= size;
          invalidate_cuda_graphs();
@@ -1300,7 +1447,7 @@ index 9c467ce95..64ee87a36 100644
      }
  };
  
-@@ -616,6 +812,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+@@ -616,6 +815,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
          size_t avail = pool_size - pool_used;
  
          if (size > avail) {
@@ -1308,7 +1455,7 @@ index 9c467ce95..64ee87a36 100644
              // round up to the next multiple of the granularity
              size_t reserve_size = size - avail;
              reserve_size = granularity * ((reserve_size + granularity - 1) / granularity);
-@@ -692,6 +889,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+@@ -692,6 +892,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
  
              // add to the pool
              pool_size += reserve_size;
@@ -1318,7 +1465,7 @@ index 9c467ce95..64ee87a36 100644
  
              //printf("cuda pool[%d]: size increased to %llu MB (reserved %llu MB)\n",
              //       device, (unsigned long long) (pool_size/1024/1024),
-@@ -721,6 +921,10 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+@@ -721,6 +924,10 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
          // all deallocations must be in reverse order of the allocations
          GGML_ASSERT(ptr == (void *) ((char *)(pool_addr) + pool_used));
      }
@@ -1329,7 +1476,7 @@ index 9c467ce95..64ee87a36 100644
  };
  #endif // defined(GGML_USE_VMM)
  
-@@ -765,6 +969,105 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -765,6 +972,105 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
  }
  
  
@@ -1435,7 +1582,7 @@ index 9c467ce95..64ee87a36 100644
  // cuda buffer
  
  struct ggml_backend_cuda_buffer_context {
-@@ -777,13 +1080,22 @@ struct ggml_backend_cuda_buffer_context {
+@@ -777,13 +1083,22 @@ struct ggml_backend_cuda_buffer_context {
          name(GGML_CUDA_NAME + std::to_string(device)) {
      }
  
@@ -1459,7 +1606,7 @@ index 9c467ce95..64ee87a36 100644
      delete ctx;
  }
  
-@@ -811,7 +1123,7 @@ static enum ggml_status ggml_backend_cuda_buffer_init_tensor(ggml_backend_buffer
+@@ -811,7 +1126,7 @@ static enum ggml_status ggml_backend_cuda_buffer_init_tensor(ggml_backend_buffer
  
          if (padded_size > original_size) {
              ggml_cuda_set_device(ctx->device);
@@ -1468,7 +1615,7 @@ index 9c467ce95..64ee87a36 100644
              CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
          }
      }
-@@ -822,7 +1134,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
+@@ -822,7 +1137,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -1477,7 +1624,7 @@ index 9c467ce95..64ee87a36 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -830,7 +1142,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
+@@ -830,7 +1145,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -1486,7 +1633,7 @@ index 9c467ce95..64ee87a36 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -838,7 +1150,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
+@@ -838,7 +1153,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -1495,7 +1642,7 @@ index 9c467ce95..64ee87a36 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -847,7 +1159,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -847,7 +1162,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -1504,7 +1651,7 @@ index 9c467ce95..64ee87a36 100644
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
-@@ -857,7 +1169,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -857,7 +1172,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -1513,7 +1660,7 @@ index 9c467ce95..64ee87a36 100644
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
-@@ -871,7 +1183,7 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
+@@ -871,7 +1186,7 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
          if (sizes[i] == 0) {
              continue;
          }
@@ -1522,7 +1669,7 @@ index 9c467ce95..64ee87a36 100644
              (char *) tensors[i]->data + offsets[i],
              data[i],
              sizes[i],
-@@ -896,7 +1208,7 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
+@@ -896,7 +1211,7 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
          if (sizes[i] == 0) {
              continue;
          }
@@ -1531,7 +1678,7 @@ index 9c467ce95..64ee87a36 100644
              data[i],
              (const char *) tensors[i]->data + offsets[i],
              sizes[i],
-@@ -916,12 +1228,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
+@@ -916,12 +1231,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
          const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
          const int dst_physical = ggml_cuda_get_physical_device(dst_ctx->device);
          if (src_physical == dst_physical) {
@@ -1546,7 +1693,7 @@ index 9c467ce95..64ee87a36 100644
  #endif
          }
          CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
-@@ -966,12 +1278,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
+@@ -966,12 +1281,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
          const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
          const int dst_physical = ggml_cuda_get_physical_device(dst_ctx_i->device);
          if (src_physical == dst_physical) {
@@ -1561,7 +1708,7 @@ index 9c467ce95..64ee87a36 100644
  #endif
          }
      }
-@@ -984,7 +1296,7 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
+@@ -984,7 +1299,7 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -1570,7 +1717,7 @@ index 9c467ce95..64ee87a36 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -1036,10 +1348,943 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
+@@ -1036,10 +1351,943 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
      }
  
      ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
@@ -2515,7 +2662,7 @@ index 9c467ce95..64ee87a36 100644
  static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
      return 128;
  
-@@ -1177,7 +2422,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+@@ -1177,7 +2425,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
              if ((tensors[i]->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
                  ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
                  ggml_cuda_set_device(cuda_ctx->device);
@@ -2524,7 +2671,7 @@ index 9c467ce95..64ee87a36 100644
              }
          }
          NCCL_CHECK(ncclGroupStart());
-@@ -1203,7 +2448,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+@@ -1203,7 +2451,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
          if (tensors[i]->flags & GGML_TENSOR_FLAG_COMPUTE) {
              to_bf16(tensors[i]->data, tmp[i].get(), ne, cuda_ctx->stream());
          } else {
@@ -2533,7 +2680,7 @@ index 9c467ce95..64ee87a36 100644
          }
          CUDA_CHECK(cudaGetLastError());
      }
-@@ -2418,7 +3663,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -2418,7 +3666,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
      ggml_cuda_pool_alloc<char>  dst_sorted(ctx.pool(), ne2 *n_expert_used* ne0*ts_dst_sorted);
  
      std::vector<char> ids_host(ggml_nbytes(ids));
@@ -2542,7 +2689,7 @@ index 9c467ce95..64ee87a36 100644
      CUDA_CHECK(cudaStreamSynchronize(stream));
  
      for (int64_t i02 = 0; i02 < ne02; ++i02) { // expert matrices
-@@ -2439,7 +3684,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+@@ -2439,7 +3687,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
  
      ids_to_sorted_host.insert(ids_to_sorted_host.end(), ids_from_sorted_host.begin(), ids_from_sorted_host.end());
  
@@ -2551,7 +2698,7 @@ index 9c467ce95..64ee87a36 100644
      CUDA_CHECK(cudaStreamSynchronize(stream));
  
      const int32_t * ids_to_sorted   = ids_buf_dev.ptr + 0*ne_get_rows;
-@@ -2897,7 +4142,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
+@@ -2897,7 +4145,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -2560,7 +2707,7 @@ index 9c467ce95..64ee87a36 100644
  }
  
  static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
-@@ -2906,7 +4151,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
+@@ -2906,7 +4154,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -2569,7 +2716,7 @@ index 9c467ce95..64ee87a36 100644
  }
  
  static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data,
-@@ -2916,7 +4161,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
+@@ -2916,7 +4164,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -2578,7 +2725,7 @@ index 9c467ce95..64ee87a36 100644
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cuda_ctx->stream()));
  }
  
-@@ -2927,7 +4172,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
+@@ -2927,7 +4175,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -2587,7 +2734,7 @@ index 9c467ce95..64ee87a36 100644
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
  }
  
-@@ -2964,12 +4209,12 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+@@ -2964,12 +4212,12 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
          const int src_physical = ggml_cuda_get_physical_device(cuda_ctx_src->device);
          const int dst_physical = ggml_cuda_get_physical_device(cuda_ctx_dst->device);
          if (src_physical == dst_physical) {
@@ -2602,7 +2749,7 @@ index 9c467ce95..64ee87a36 100644
  #endif // GGML_CUDA_NO_PEER_COPY
          }
  
-@@ -2985,7 +4230,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+@@ -2985,7 +4233,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
          CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx_dst->stream(), cuda_ctx_src->copy_event, 0));
      } else {
          // src and dst are on the same backend
@@ -2611,7 +2758,7 @@ index 9c467ce95..64ee87a36 100644
      }
      return true;
  }
-@@ -3090,7 +4335,8 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
+@@ -3090,7 +4338,8 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
      return res;
  }
  
@@ -2621,7 +2768,7 @@ index 9c467ce95..64ee87a36 100644
  #if CUDART_VERSION >= 12000
      cudaGraphExecUpdateResultInfo result_info;
      cudaError_t stat = cudaGraphExecUpdate(instance, cuda_graph, &result_info);
-@@ -3108,12 +4354,18 @@ static void ggml_cuda_graph_update_executable(cudaGraphExec_t & instance, cudaGr
+@@ -3108,12 +4357,18 @@ static void ggml_cuda_graph_update_executable(cudaGraphExec_t & instance, cudaGr
          // The pre-existing graph exec cannot be updated due to violated constraints
          // so instead clear error and re-instantiate
          (void)cudaGetLastError();
@@ -2645,7 +2792,7 @@ index 9c467ce95..64ee87a36 100644
  }
  
  // number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph
-@@ -3131,11 +4383,20 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+@@ -3131,11 +4386,20 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
      CUDA_CHECK(cudaStreamEndCapture(cuda_ctx->stream(), &cuda_graph));
  
      if (idx < graph->instances.size()) {
@@ -2668,7 +2815,7 @@ index 9c467ce95..64ee87a36 100644
      }
      CUDA_CHECK(cudaGraphDestroy(cuda_graph));
  
-@@ -5084,7 +6345,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+@@ -5084,7 +6348,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
  
              // drop the chunks left over from a longer graph
              for (size_t i = n_chunks; i < graph->instances.size(); ++i) {
@@ -2677,7 +2824,7 @@ index 9c467ce95..64ee87a36 100644
              }
              graph->instances.resize(n_chunks);
              graph_evaluated_or_captured = true; // CUDA graph has been captured
-@@ -5127,7 +6388,7 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
+@@ -5127,7 +6391,7 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
  }
  #endif // USE_CUDA_GRAPH
  
@@ -2686,7 +2833,7 @@ index 9c467ce95..64ee87a36 100644
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
  
      ggml_cuda_set_device(cuda_ctx->device);
-@@ -5175,6 +6436,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -5175,6 +6439,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      }
  #endif // USE_CUDA_GRAPH
  
@@ -2699,7 +2846,7 @@ index 9c467ce95..64ee87a36 100644
      if (use_cuda_graph && cuda_graph_update_required) {
          // Start CUDA graph capture
          {
-@@ -5190,6 +6457,186 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -5190,6 +6460,186 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      return GGML_STATUS_SUCCESS;
  }
  
@@ -2886,7 +3033,7 @@ index 9c467ce95..64ee87a36 100644
  static void ggml_backend_cuda_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
  
-@@ -6531,8 +7978,93 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -6531,8 +7981,93 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      GGML_UNUSED(reg);
  }
  
@@ -2980,7 +3127,7 @@ index 9c467ce95..64ee87a36 100644
      if (strcmp(name, "ggml_backend_comm_init") == 0) {
          return (void *)ggml_backend_cuda_comm_init;
      }
-@@ -6556,6 +8088,44 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -6556,6 +8091,44 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }
@@ -8025,7 +8172,7 @@ index dba9d8ca8..d051ba570 100644
          c.wait();
      }
 diff --git a/include/llama.h b/include/llama.h
-index 3877b69e2..6960cd6ce 100644
+index 3877b69e2..f79080600 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -348,11 +348,28 @@ extern "C" {
@@ -8069,7 +8216,7 @@ index 3877b69e2..6960cd6ce 100644
          // Abort callback
          // if it returns true, execution of llama_decode() will be aborted
          // currently works only with CPU execution
-@@ -821,6 +843,40 @@ extern "C" {
+@@ -821,6 +843,45 @@ extern "C" {
      // Check if the memory supports shifting
      LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
  
@@ -8082,8 +8229,13 @@ index 3877b69e2..6960cd6ce 100644
 +    // switch to their pinned host copies (llama_model_params.park) and the K/V moves to the host, so the model still runs on the CPU.
 +    // Unpark (park = false): the weights and the K/V go back to the device (DMA from the pinned copies), the zones are measured again.
 +    // Returns false if the model has no park copies or a step failed (an unpark that failed leaves the model parked).
++    // Every device buffer of the context goes, whatever it is for (K/V, recurrent state, any other memory buffer, compute
++    // buffers), and the other contexts made on the same model (e.g. an MTP draft context) park and unpark with it; all or
++    // nothing. After the park every buffer of the process still on the device is logged as a WARN (owner, role, size).
 +    LLAMA_API bool llama_park(struct llama_context * ctx, bool park);
 +    LLAMA_API bool llama_is_parked(const struct llama_context * ctx);
++    // the context's model has park copies (llama_model_params.park), so llama_park can free its device
++    LLAMA_API bool llama_park_available(const struct llama_context * ctx);
 +    // Move (needs the park copies): the model's GPU part goes to another GPU device of this process, given by name ("Vulkan1")
 +    // or PCI bus id ("0000:03:00.0"): parked first if it is not, the K/V goes over through the host, the host copies move to the
 +    // new device's host buffer, the old device's backend is freed, and the GPU weights load from the model file onto the new
@@ -8111,15 +8263,17 @@ index 3877b69e2..6960cd6ce 100644
      // State / sessions
      //
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea20062a6..2b499f410 100644
+index ea20062a6..4b36e77aa 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -9,14 +9,32 @@
+@@ -9,14 +9,35 @@
  #include "llama-memory.h"
  #include "llama-mmap.h"
  #include "llama-model.h"
 +#include "llama-kv-cache.h"
 +#include "llama-kv-cache-iswa.h"
++#include "llama-kv-cache-dsa.h"
++#include "llama-kv-cache-dsa-iswa.h"
 +#include "llama-memory-hybrid.h"
 +#include "llama-memory-hybrid-idx.h"
 +#include "llama-memory-hybrid-iswa.h"
@@ -8141,13 +8295,14 @@ index ea20062a6..2b499f410 100644
 +
  #include <algorithm>
  #include <cinttypes>
++#include <typeinfo>
  #include <cmath>
 +#include <cstdio>
 +#include <cstdlib>
  #include <cstring>
  #include <limits>
  #include <stdexcept>
-@@ -178,6 +196,57 @@ static const llm_fused_op_probe llm_fused_op_top_k_mask_probe = {
+@@ -178,6 +199,68 @@ static const llm_fused_op_probe llm_fused_op_top_k_mask_probe = {
      /*.n_tokens_per_seq =*/ 1,
  };
  
@@ -8202,10 +8357,26 @@ index ea20062a6..2b499f410 100644
 +    return res;
 +}
 +
++// dual-buffer fork (docs/DECISIONS.md 64): the buffers made inside a scope belong to its owner (the list of what a park leaves)
++struct llama_owner_scope {
++    const char * prev;
++    explicit llama_owner_scope(const char * owner) : prev(ggml_backend_buffer_owner_scope(owner)) {}
++    ~llama_owner_scope() { ggml_backend_buffer_owner_scope(prev); }
++};
++
++static const char * llama_ctx_owner(llama_context_type t) {
++    return t == LLAMA_CONTEXT_TYPE_MTP ? "MTP context" : "context";
++}
++
  llama_context::llama_context(
          const llama_model & model,
                llama_context_params params) :
-@@ -194,6 +263,53 @@ llama_context::llama_context(
+@@ -191,9 +274,58 @@ llama_context::llama_context(
+     //     may need to be backend-dependent
+     LLAMA_LOG_INFO("%s: constructing llama_context\n", __func__);
+ 
++    llama_owner_scope owner_scope(llama_ctx_owner(params.ctx_type));
++
      t_start_us = model.t_start_us;
      t_load_us  = model.t_load_us;
  
@@ -8259,7 +8430,7 @@ index ea20062a6..2b499f410 100644
      const auto & hparams = model.hparams;
  
      cparams.n_seq_max = std::max(1u, params.n_seq_max);
-@@ -534,6 +650,7 @@ llama_context::llama_context(
+@@ -534,6 +666,7 @@ llama_context::llama_context(
      }
  
      // init the memory module
@@ -8267,7 +8438,7 @@ index ea20062a6..2b499f410 100644
      if (!hparams.vocab_only) {
          llama_memory_params params_mem = {
              /*.type_k    =*/ params.type_k,
-@@ -544,7 +661,52 @@ llama_context::llama_context(
+@@ -544,7 +677,52 @@ llama_context::llama_context(
              /*.no_alloc  =*/ model.no_alloc(),
          };
  
@@ -8321,7 +8492,7 @@ index ea20062a6..2b499f410 100644
      }
  
      // init backends
-@@ -622,6 +784,12 @@ llama_context::llama_context(
+@@ -622,6 +800,12 @@ llama_context::llama_context(
                  throw std::runtime_error("quantized V cache was requested, but this requires Flash Attention");
              }
          }
@@ -8334,22 +8505,61 @@ index ea20062a6..2b499f410 100644
      }
  
      // Initialize the full vocabulary token ids for backend samplers.
-@@ -784,10 +952,636 @@ void llama_context::sched_new(size_t max_nodes, bool parallel) {
-     sched.reset(ggml_backend_sched_new(
-             backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, parallel, cparams.op_offload));
+@@ -633,9 +817,15 @@ llama_context::llama_context(
+             sampling.token_ids_full_vocab[i] = i;
+         }
+     }
++
++    // a park of another context on this model parks this one's own parts too (docs/DECISIONS.md 64)
++    model.ctx_register(this);
++    graph_model_epoch = model.placement_epoch();
+ }
  
+ llama_context::~llama_context() {
++    model.ctx_unregister(this);
++
+     // wait for any pending asynchronous copies into the output buffers before they are freed
+     synchronize();
+ 
+@@ -781,14 +971,659 @@ static int llama_graph_n_input_tensors(ggml_cgraph * gf) {
+ }
+ 
+ void llama_context::sched_new(size_t max_nodes, bool parallel) {
+-    sched.reset(ggml_backend_sched_new(
+-            backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, parallel, cparams.op_offload));
++    // parked (docs/DECISIONS.md 64): every weight and the memory are in host memory, so the scheduler gets the host backends
++    // only and plans nothing on a device (no compute buffer stays there). Not with a MoE cache: its slots are device tensors
++    std::vector<ggml_backend_t>             ptrs  = backend_ptrs;
++    std::vector<ggml_backend_buffer_type_t> bufts = backend_buft;
++    if (parked && !moe_cache) {
++        ptrs.clear();
++        bufts.clear();
++        for (size_t i = 0; i < backend_ptrs.size(); ++i) {
++            ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
++            const bool host = !dev || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU ||
++                ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_ACCEL;
++            if (host) {
++                ptrs.push_back(backend_ptrs[i]);
++                bufts.push_back(backend_buft[i]);
++            }
++        }
++        parallel = false;
++    }
++    sched.reset(ggml_backend_sched_new(ptrs.data(), bufts.data(), ptrs.size(), max_nodes, parallel, cparams.op_offload));
++
 +    for (const auto & [w, copy] : model.dual_weights) {
 +        ggml_backend_sched_set_weight_alt(sched.get(), w, copy);
 +    }
 +    for (int il : model.flex_layers()) {
 +        flex_set_alts(il);
 +    }
-+
+ 
      ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
      ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
  }
  
 +bool llama_context::zones_reserve(uint32_t n_tokens) {
++    llama_owner_scope owner_scope(owner_name()); // the buffers it makes (docs/DECISIONS.md 64)
 +    auto * kv = zones_kv_init > 0 ? zones_kv() : nullptr;
 +    if (!kv || !kv->is_dynamic()) {
 +        return true;
@@ -8969,9 +9179,11 @@ index ea20062a6..2b499f410 100644
 +}
 +
  void llama_context::sched_reserve() {
++    llama_owner_scope owner_scope(owner_name()); // the buffers it makes (docs/DECISIONS.md 64)
      if (!sched_need_reserve) {
          return;
-@@ -942,6 +1736,8 @@ void llama_context::sched_reserve() {
+     }
+@@ -942,6 +1777,8 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -8980,13 +9192,27 @@ index ea20062a6..2b499f410 100644
  }
  
  void llama_context::synchronize() {
-@@ -1688,7 +2484,14 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1688,7 +2525,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
 -    if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
 +    // a graph from before a placement change (flex move, park, unpark) is not reused: its splits were planned for the old
 +    // placement (the moves reset gf_res_prev_active; this is the check that they did)
++    // a weight move by another context of the model (its park, a flex move: the model's placement epoch) counts as a placement
++    // change of this one too: the host copies of the flex layers follow in this scheduler, the graph is built again
++    // (docs/DECISIONS.md 64)
++    const uint64_t model_epoch = model.placement_epoch();
++    if (model_epoch != graph_model_epoch) {
++        graph_model_epoch = model_epoch;
++        placement_gen++;
++        gf_res_prev_active = nullptr;
++        if (sched) {
++            for (int il : model.flex_layers()) {
++                flex_set_alts(il);
++            }
++        }
++    }
 +    const bool reuse = !graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams);
 +    if (reuse && graph_placement_gen != placement_gen) {
 +        LLAMA_LOG_WARN("%s: the previous graph was built before the last placement change (placement %" PRIu64 ", graph %" PRIu64 "), it is built again\n",
@@ -8996,7 +9222,7 @@ index ea20062a6..2b499f410 100644
          //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
  
          // with pipeline parallelism, the previous graph_compute_async may still be running
-@@ -1724,7 +2527,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1724,7 +2582,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
              return nullptr;
          }
  
@@ -9018,7 +9244,7 @@ index ea20062a6..2b499f410 100644
      }
  
      // set the input data for the input tensors
-@@ -1744,6 +2560,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1744,12 +2615,18 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -9030,7 +9256,20 @@ index ea20062a6..2b499f410 100644
      ret = GGML_STATUS_SUCCESS;
  
      return res;
-@@ -2003,6 +2824,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+ }
+ 
+ int llama_context::encode(const llama_batch_ext & batch_inp) {
++    llama_owner_scope owner_scope(owner_name()); // the buffers it makes (docs/DECISIONS.md 64)
+     if (batch_inp.tokens.empty()) {
+         LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
+         return -1;
+@@ -1998,11 +2875,21 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
+ }
+ 
+ int llama_context::decode(const llama_batch_ext & batch_inp) {
++    llama_owner_scope owner_scope(owner_name()); // the buffers it makes (docs/DECISIONS.md 64)
+     if (!memory) {
+         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
          return encode(batch_inp);
      }
  
@@ -9046,7 +9285,7 @@ index ea20062a6..2b499f410 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -2089,6 +2919,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2089,6 +2976,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      }
      embd_seq.clear();
  
@@ -9083,7 +9322,7 @@ index ea20062a6..2b499f410 100644
      if (t_compute_start_us == 0) {
          t_compute_start_us = ggml_time_us();
      }
-@@ -2097,8 +2957,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2097,8 +3014,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -9092,7 +9331,38 @@ index ea20062a6..2b499f410 100644
      bool did_optimize = false;
  
      // handle any pending shifts/copies
-@@ -4273,6 +5131,8 @@ llama_context_params llama_context_default_params() {
+@@ -3079,7 +3994,9 @@ llm_graph_cb llama_context::graph_get_cb() const {
+         // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
+         // FIXME: fix in ggml_backend_sched
+         const bool full_offload = model.n_gpu_layers() > model.hparams.n_layer_all;
+-        if (ubatch.n_tokens < 32 || full_offload) {
++        // parked: every weight and the memory are in host memory, the device gets no op (its compute buffer stays empty:
++        // docs/DECISIONS.md 64)
++        if (!parked && (ubatch.n_tokens < 32 || full_offload)) {
+             if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
+                 const auto & dev_layer = model.dev_layer(il);
+                 for (const auto & backend : backends) {
+@@ -3987,13 +4904,17 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
+         for (size_t i = 0; i < backends.size(); ++i) {
+             ggml_backend_t             backend = backends[i].get();
+             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
+-            ret[buft].compute += backend_buf_exp_size[i];
++            if (buft) {
++                ret[buft].compute += backend_buf_exp_size[i];
++            }
+         }
+     } else {
+         for (const auto & backend_ptr : backends) {
+             ggml_backend_t             backend = backend_ptr.get();
+             ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
+-            ret[buft].compute += ggml_backend_sched_get_buffer_size(sched.get(), backend);
++            if (buft) { // a parked scheduler has the host backends only
++                ret[buft].compute += ggml_backend_sched_get_buffer_size(sched.get(), backend);
++            }
+         }
+     }
+     return ret;
+@@ -4273,6 +5194,8 @@ llama_context_params llama_context_default_params() {
          /*.type_k                      =*/ GGML_TYPE_F16,
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
@@ -9101,7 +9371,7 @@ index ea20062a6..2b499f410 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
-@@ -4758,6 +5618,1192 @@ bool llama_memory_can_shift(llama_memory_t mem) {
+@@ -4758,6 +5681,1475 @@ bool llama_memory_can_shift(llama_memory_t mem) {
      return mem->get_can_shift();
  }
  
@@ -9151,6 +9421,10 @@ index ea20062a6..2b499f410 100644
 +    return ctx ? ctx->is_parked() : false;
 +}
 +
++bool llama_park_available(const llama_context * ctx) {
++    return ctx ? ctx->get_model().park_available() : false;
++}
++
 +size_t llama_park_drop_demoted(llama_context * ctx) {
 +    return ctx ? ctx->park_drop_demoted() : 0;
 +}
@@ -9175,6 +9449,179 @@ index ea20062a6..2b499f410 100644
 +// the hold figures of a backend by key (below)
 +static std::map<std::string, std::string> llama_hold_query(ggml_backend_t b);
 +
++// the leaves of a memory (docs/DECISIONS.md 64): every K/V cache and recurrent state in it, whatever composite holds them. A memory
++// type without a park path that has device bytes goes to `unknown`: the park then fails instead of leaving it on the device
++static void llama_park_leaves(llama_memory_i * m, std::vector<llama_kv_cache *> & kvs, std::vector<llama_memory_recurrent *> & rss,
++        std::vector<std::string> & unknown) {
++    if (!m) {
++        return;
++    }
++    if (auto * kv = dynamic_cast<llama_kv_cache *>(m)) {
++        kvs.push_back(kv);
++    } else if (auto * rs = dynamic_cast<llama_memory_recurrent *>(m)) {
++        rss.push_back(rs);
++    } else if (auto * x = dynamic_cast<llama_kv_cache_iswa *>(m)) {
++        llama_park_leaves(x->get_base(), kvs, rss, unknown);
++        llama_park_leaves(x->get_swa(), kvs, rss, unknown);
++    } else if (auto * x = dynamic_cast<llama_memory_hybrid_iswa *>(m)) {
++        llama_park_leaves(x->get_mem_attn(), kvs, rss, unknown);
++        llama_park_leaves(x->get_mem_recr(), kvs, rss, unknown);
++    } else if (auto * x = dynamic_cast<llama_memory_hybrid_idx *>(m)) {
++        llama_park_leaves(x->get_mem_attn(), kvs, rss, unknown);
++        llama_park_leaves(x->get_mem_recr(), kvs, rss, unknown);
++        llama_park_leaves(x->get_mem_idx(), kvs, rss, unknown);
++    } else if (auto * x = dynamic_cast<llama_memory_hybrid *>(m)) {
++        llama_park_leaves(x->get_mem_attn(), kvs, rss, unknown);
++        llama_park_leaves(x->get_mem_recr(), kvs, rss, unknown);
++    } else if (auto * x = dynamic_cast<llama_kv_cache_dsa_iswa *>(m)) {
++        llama_park_leaves(x->get_dsa(), kvs, rss, unknown);
++        llama_park_leaves(x->get_swa(), kvs, rss, unknown);
++    } else if (auto * x = dynamic_cast<llama_kv_cache_dsa *>(m)) {
++        llama_park_leaves(x->get_mla(), kvs, rss, unknown);
++        llama_park_leaves(x->get_lid(), kvs, rss, unknown);
++    } else if (zones_dev_bytes(m) > 0) {
++        unknown.push_back(typeid(*m).name());
++    }
++}
++
++bool llama_context::park_memory(bool to_park, const std::function<bool(uint32_t il)> & stay_host, park_mem_stats & st,
++        std::string & err) {
++    st = park_mem_stats();
++    std::vector<llama_kv_cache *> kvs;
++    std::vector<llama_memory_recurrent *> rss;
++    std::vector<std::string> unknown;
++    llama_park_leaves(memory.get(), kvs, rss, unknown);
++    st.has_rs = !rss.empty();
++    if (!unknown.empty()) {
++        err = "a memory part without a park path is on the device:";
++        for (const auto & u : unknown) {
++            err += " " + u;
++        }
++        return false;
++    }
++    // the K/V's size before the park (the park keeps only its used cells), after the unpark
++    auto kv_size = [&]() {
++        size_t res = 0;
++        for (auto * kv : kvs) {
++            res += (size_t) kv->get_size() * kv->cell_bytes(true);
++        }
++        return res;
++    };
++    if (to_park) {
++        st.kv_bytes = kv_size();
++    }
++    llama_vmstat ks0;
++    if (to_park) {
++        ks0.read();
++    }
++    const int64_t t0 = ggml_time_us();
++    std::vector<llama_kv_cache *> kvs_done;
++    std::vector<llama_memory_recurrent *> rss_done;
++    bool ok = true;
++    for (auto * kv : kvs) {
++        ok = kv->park_kv(to_park, to_park ? nullptr : stay_host);
++        if (!ok) {
++            err = format("the K/V did not fit %s", to_park ? "host memory" : "the device");
++            break;
++        }
++        kvs_done.push_back(kv);
++    }
++    const int64_t t1 = ggml_time_us();
++    for (auto * rs : rss) {
++        if (!ok) {
++            break;
++        }
++        size_t b = 0;
++        llama_memory_bufs::park_stats ps;
++        ok = rs->park_rs(to_park, &b, &ps);
++        if (!ok) {
++            err = format("the recurrent state did not fit %s", to_park ? "host memory" : "the device");
++            break;
++        }
++        rss_done.push_back(rs);
++        st.rs_bytes   += b;
++        st.rs_host_ms += ps.host_ms;
++        st.rs_copy_ms += ps.copy_ms;
++    }
++    const int64_t t2 = ggml_time_us();
++    if (!ok) {
++        // all or nothing: what moved goes back
++        for (auto * rs : rss_done) {
++            rs->park_rs(!to_park);
++        }
++        for (auto * kv : kvs_done) {
++            kv->park_kv(!to_park);
++        }
++        return false;
++    }
++    if (!to_park) {
++        st.kv_bytes = kv_size();
++    }
++    st.kv_ms = (t1 - t0) / 1000.0;
++    st.rs_ms = (t2 - t1) / 1000.0;
++    if (to_park) {
++        llama_vmstat ks1;
++        ks1.read();
++        st.kernel = ks1.since(ks0);
++    }
++    return true;
++}
++
++const char * llama_context::owner_name() const {
++    return llama_ctx_owner(cparams.ctx_type);
++}
++
++bool llama_context::park_own(bool to_park, std::string & err) {
++    if (to_park == parked) {
++        return true;
++    }
++    llama_owner_scope owner_scope(owner_name());
++    if (sched) {
++        ggml_backend_sched_synchronize(sched.get());
++    }
++    const int64_t t0 = ggml_time_us();
++    park_mem_stats mst;
++    if (!park_memory(to_park, nullptr, mst, err)) {
++        return false;
++    }
++    const int64_t t1 = ggml_time_us();
++    auto set_parked = [&](bool p) {
++        if (p) {
++            park_op_offload    = cparams.op_offload;
++            cparams.op_offload = false;
++        } else {
++            cparams.op_offload = park_op_offload;
++        }
++        parked = p;
++    };
++    set_parked(to_park);
++    sched_need_reserve = true;
++    try {
++        sched_reserve();
++    } catch (const std::exception & e) {
++        err = format("the compute buffers did not fit (%s)", e.what());
++        park_mem_stats back;
++        std::string err_back;
++        park_memory(!to_park, nullptr, back, err_back);
++        set_parked(!to_park);
++        sched_need_reserve = true;
++        try {
++            sched_reserve();
++        } catch (const std::exception &) {
++        }
++        return false;
++    }
++    gf_res_prev_active = nullptr;
++    placement_gen++;
++    if (to_park) {
++        park_release_runtime();
++    }
++    LLAMA_LOG_INFO("%s: %s: %s: K/V %.2f MiB%s in %.1f ms, scheduler %.1f ms\n", __func__, owner_name(), to_park ? "parked" : "unparked",
++        mst.kv_bytes / 1048576.0, mst.has_rs ? format(" and recurrent state %.2f MiB", mst.rs_bytes / 1048576.0).c_str() : "",
++        (t1 - t0) / 1000.0, (ggml_time_us() - t1) / 1000.0);
++    return true;
++}
++
 +bool llama_context::park(bool to_park) {
 +    if (to_park == parked) {
 +        return true;
@@ -9183,6 +9630,7 @@ index ea20062a6..2b499f410 100644
 +        LLAMA_LOG_WARN("%s: the model has no park copies (load it with --park / llama_model_params.park), not %s\n", __func__, to_park ? "parked" : "unparked");
 +        return false;
 +    }
++    llama_owner_scope owner_scope(owner_name());
 +    // the device: the measured free memory before and after (driver, and the kernel's sysfs figure where there is one)
 +    ggml_backend_dev_t dev = zones_dev();
 +    auto measure = [&](size_t & drv, size_t & sys) {
@@ -9199,38 +9647,47 @@ index ea20062a6..2b499f410 100644
 +    if (sched) {
 +        ggml_backend_sched_synchronize(sched.get());
 +    }
-+    const auto parts = zones_parts(memory.get());
-+    std::vector<llama_kv_cache *> kvs;
-+    if (parts.kv) {
-+        kvs.push_back(parts.kv);
-+    }
-+    // the recurrent state of a hybrid model goes with the K/V (its whole device buffers, docs/DECISIONS.md 63)
-+    std::vector<llama_memory_recurrent *> rss;
-+    std::vector<llama_memory_recurrent *> rss_back; // unpark: the states already on the device (a rollback takes them back)
-+    size_t rs_bytes = 0;
-+    for (const auto & [name, part] : parts.fixed) {
-+        if (auto * kv = dynamic_cast<llama_kv_cache *>(part)) {
-+            kvs.push_back(kv);
-+        } else if (auto * rs = dynamic_cast<llama_memory_recurrent *>(part)) {
-+            rss.push_back(rs);
-+        } else {
-+            LLAMA_LOG_WARN("%s: the %s stays where it is\n", __func__, name);
++    // the other contexts made on the model (an MTP draft context, ...): their own device parts go with this park and come back
++    // with this unpark, all or nothing (docs/DECISIONS.md 64)
++    std::vector<llama_context *> others;
++    for (llama_context * c : model.ctx_list()) {
++        if (c != this && c->is_parked() != to_park) {
++            others.push_back(c);
 +        }
 +    }
-+    size_t kv_bytes = 0;
-+    for (auto * kv : kvs) {
-+        kv_bytes += (size_t) kv->get_size() * kv->cell_bytes(true);
-+    }
++    std::vector<llama_context *> others_done;
++    auto others_back = [&]() {
++        for (llama_context * c : others_done) {
++            std::string e;
++            if (!c->park_own(!to_park, e)) {
++                LLAMA_LOG_WARN("%s: rollback: the %s did not go back (%s)\n", __func__, c->owner_name(), e.c_str());
++            }
++        }
++        others_done.clear();
++    };
++    auto others_move = [&](std::string & err) {
++        for (llama_context * c : others) {
++            std::string e;
++            if (!c->park_own(to_park, e)) {
++                err = format("the %s: %s", c->owner_name(), e.c_str());
++                return false;
++            }
++            others_done.push_back(c);
++        }
++        return true;
++    };
 +
 +    size_t drv0 = 0, sys0 = 0;
 +    measure(drv0, sys0);
 +    const int64_t t0 = ggml_time_us();
 +    size_t w_bytes = 0;
++    double w_ms = 0.0; // the weights' moves
 +    bool ok = true;
 +    park_error.clear();
-+    std::vector<llama_kv_cache *> kvs_back; // unpark: the caches already on the device (a rollback takes them back)
++    park_mem_stats mst;
++    bool mem_moved = false; // unpark: this context's memory is on the device (a rollback takes it back)
 +    bool by_budget = false; // unpark: the flex layers come back with the zone rule
-+    int64_t t1 = 0, t2 = 0;
++    int64_t t_others = 0;
 +    if (to_park) {
 +        // the compute buffers on the device now: what a move or an unpark needs there again (move_need)
 +        park_compute = 0;
@@ -9239,22 +9696,48 @@ index ea20062a6..2b499f410 100644
 +                park_compute += backend_buf_exp_size[i];
 +            }
 +        }
-+        // weights: every group switches to its host storage (park copy, or the CPU twin of a flex layer) and its device buffer is freed
-+        ok = model.park_move(false, &w_bytes);
-+        t1 = ggml_time_us();
-+        // K/V: the used rows to the device host buffer (the VMM sections and their ranges are freed with the old buffers)
-+        for (auto * kv : kvs) {
-+            ok = kv->park_kv(true) && ok;
-+        }
-+        // the recurrent state: without host memory for it, it stays on the device (as before; the CPU then reads it there)
-+        for (auto * rs : rss) {
-+            size_t b = 0;
-+            if (!rs->park_rs(true, &b)) {
-+                LLAMA_LOG_WARN("%s: the recurrent state stays on the device\n", __func__);
++        // all or nothing (docs/DECISIONS.md 64): each failure puts back what moved: this context's memory (K/V, recurrent state,
++        // any other memory buffer), the weights, then the other contexts' parts (their schedulers plan on the host, so the
++        // weights are there before)
++        std::string err;
++        ok = park_memory(true, nullptr, mst, err);
++        mem_moved = ok;
++        bool w_moved = false;
++        const int64_t tw = ggml_time_us();
++        if (ok) {
++            // weights: every group switches to its host storage (park copy, or the CPU twin of a flex layer) and its device
++            // buffer is freed
++            ok = model.park_move(false, &w_bytes);
++            w_moved = true;
++            if (!ok) {
++                err = "the weights did not go to their host copies";
 +            }
-+            rs_bytes += b;
 +        }
-+        t2 = ggml_time_us();
++        w_ms = (ggml_time_us() - tw) / 1000.0;
++        if (ok) {
++            const int64_t to0 = ggml_time_us();
++            ok = others_move(err);
++            t_others = ggml_time_us() - to0;
++        }
++        if (!ok) {
++            // the weights first: the other contexts' schedulers plan with them where they are
++            if (w_moved) {
++                model.park_move(true, nullptr, false, true);
++            }
++            if (mem_moved) {
++                park_mem_stats back;
++                std::string e;
++                park_memory(false, nullptr, back, e);
++            }
++            others_back();
++            park_error = err;
++            sched_need_reserve = true;
++            sched_reserve();
++            gf_res_prev_active = nullptr;
++            placement_gen++;
++            LLAMA_LOG_WARN("%s: the park failed: %s; rolled back: the model stays on the device as it was\n", __func__, err.c_str());
++            return false;
++        }
 +        // no op offload while parked: the device is not used at all
 +        park_op_offload    = cparams.op_offload;
 +        cparams.op_offload = false;
@@ -9273,40 +9756,31 @@ index ea20062a6..2b499f410 100644
 +            park_error = format("the weights (%.0f MiB at once) did not fit %s", model.park_need(!by_budget, true) / 1048576.0,
 +                dev ? ggml_backend_dev_name(dev) : "the device");
 +        }
-+        t1 = ggml_time_us();
++        w_ms = (ggml_time_us() - t0) / 1000.0;
 +        auto stay_host = [&](uint32_t il) { return model.flex_whole((int) il) && !model.flex_on_gpu((int) il); };
-+        for (auto * kv : kvs) {
-+            if (!ok) {
-+                break;
-+            }
-+            ok = kv->park_kv(false, by_budget ? std::function<bool(uint32_t)>(stay_host) : nullptr);
++        if (ok) {
++            std::string err;
++            ok = park_memory(false, by_budget ? std::function<bool(uint32_t)>(stay_host) : nullptr, mst, err);
 +            if (ok) {
-+                kvs_back.push_back(kv);
++                mem_moved = true;
 +            } else {
-+                park_error = format("the K/V did not fit %s", dev ? ggml_backend_dev_name(dev) : "the device");
-+            }
-+        }
-+        for (auto * rs : rss) {
-+            if (!ok) {
-+                break;
-+            }
-+            size_t b = 0;
-+            ok = rs->park_rs(false, &b);
-+            if (ok) {
-+                rss_back.push_back(rs);
-+                rs_bytes += b;
-+            } else {
-+                park_error = format("the recurrent state did not fit %s", dev ? ggml_backend_dev_name(dev) : "the device");
++                park_error = err + format(" (%s)", dev ? ggml_backend_dev_name(dev) : "the device");
 +            }
 +        }
 +        if (ok && park_test_fail("kv")) {
 +            ok = false;
 +            park_error = "test: LLAMA_PARK_TEST_FAIL=kv";
 +        }
-+        t2 = ggml_time_us();
-+        kv_bytes = 0;
-+        for (auto * kv : kvs) {
-+            kv_bytes += (size_t) kv->get_size() * kv->cell_bytes(true);
++        const int64_t t2 = ggml_time_us();
++        if (ok) {
++            // the other contexts' parts (their memory and compute buffers) before this context's compute buffers and the flex
++            // layers take the free memory
++            std::string err;
++            ok = others_move(err);
++            if (!ok) {
++                park_error = err;
++            }
++            t_others = ggml_time_us() - t2;
 +        }
 +        if (ok) {
 +            cparams.op_offload = park_op_offload;
@@ -9314,6 +9788,7 @@ index ea20062a6..2b499f410 100644
 +        }
 +    }
 +    // the scheduler is built again: the device compute buffer of the old one is freed; parked, the new one plans nothing on the device
++    const int64_t t_sched0 = ggml_time_us();
 +    sched_need_reserve = true;
 +    if (!to_park && ok) {
 +        try {
@@ -9330,17 +9805,17 @@ index ea20062a6..2b499f410 100644
 +        }
 +    }
 +    if (!to_park && !ok) {
-+        // the rollback: the K/V that came up goes back to the host, then every weight group (the placement before the park
-+        // stays recorded for the next unpark); the parked scheduler plans nothing on the device
-+        for (auto * kv : kvs_back) {
-+            kv->park_kv(true);
-+        }
-+        for (auto * rs : rss_back) {
-+            if (!rs->park_rs(true)) {
-+                LLAMA_LOG_WARN("%s: rollback: the recurrent state stays on the device\n", __func__);
++        // the rollback: the other contexts and the memory that came up go back to the host, then every weight group (the
++        // placement before the park stays recorded for the next unpark); the parked scheduler plans nothing on the device
++        if (mem_moved) {
++            park_mem_stats back;
++            std::string e;
++            if (!park_memory(true, nullptr, back, e)) {
++                LLAMA_LOG_WARN("%s: rollback: the memory did not go back to the host (%s)\n", __func__, e.c_str());
 +            }
 +        }
 +        model.park_move(false, nullptr, false, true, true);
++        others_back(); // after the weights: their parked schedulers plan on the host
 +        sched_need_reserve = true;
 +    }
 +    if (sched_need_reserve) {
@@ -9377,16 +9852,28 @@ index ea20062a6..2b499f410 100644
 +        zones_log_state("unpark rolled back");
 +        return false;
 +    }
-+    LLAMA_LOG_INFO("%s: %s%s: weights %.2f MiB in %.1f ms (%.2f GB/s), K/V %.2f MiB%s in %.1f ms, scheduler %.1f ms%s; device free: driver %.0f -> %.0f MiB, sysfs %s -> %s MiB\n",
++    // the memory apart (docs/DECISIONS.md 64): the K/V and the recurrent state with their own times (the recurrent state's fresh
++    // host memory or new device buffers, and its copies), the other contexts, and for a park the kernel's memory counters
++    std::string mem = format("K/V %.2f MiB in %.1f ms", mst.kv_bytes / 1048576.0, mst.kv_ms);
++    if (mst.has_rs) {
++        mem += format(", recurrent state %.2f MiB in %.1f ms (%s %.1f, copies %.1f)", mst.rs_bytes / 1048576.0, mst.rs_ms,
++            to_park ? "host memory" : "device buffers", mst.rs_host_ms, mst.rs_copy_ms);
++    }
++    if (!others.empty()) {
++        mem += format(", other contexts of the model: %zu in %.1f ms", others.size(), t_others / 1000.0);
++    }
++    LLAMA_LOG_INFO("%s: %s%s: weights %.2f MiB in %.1f ms (%.2f GB/s), %s, scheduler %.1f ms%s; device free: driver %.0f -> %.0f MiB, sysfs %s -> %s MiB%s%s\n",
 +        __func__, to_park ? "parked" : "unparked", ok ? "" : " (with errors)",
-+        w_bytes / 1048576.0, (t1 - t0) / 1000.0, t1 > t0 ? w_bytes / 1e3 / (double) (t1 - t0) : 0.0,
-+        kv_bytes / 1048576.0, rss.empty() ? "" : format(" and recurrent state %.2f MiB", rs_bytes / 1048576.0).c_str(), (t2 - t1) / 1000.0, (t3 - t2) / 1000.0, flex_back.c_str(), drv0 / 1048576.0, drv1 / 1048576.0,
-+        sys0 ? std::to_string(sys0 >> 20).c_str() : "-", sys1 ? std::to_string(sys1 >> 20).c_str() : "-");
++        w_bytes / 1048576.0, w_ms, w_ms > 0.0 ? w_bytes / 1e6 / w_ms : 0.0,
++        mem.c_str(), (t3 - t_sched0) / 1000.0, flex_back.c_str(), drv0 / 1048576.0, drv1 / 1048576.0,
++        sys0 ? std::to_string(sys0 >> 20).c_str() : "-", sys1 ? std::to_string(sys1 >> 20).c_str() : "-",
++        to_park ? " | memory copies: " : "", to_park ? mst.kernel.c_str() : "");
 +    zones_log_state(to_park ? "parked" : "unparked");
 +    if (to_park) {
 +        park_release_runtime();
 +        park_rebuild_left = 0;
 +        park_gpu_check();
++        park_leftover_check("after the park");
 +    }
 +    if (!to_park) {
 +        // the cost of the runtime state made again comes from the counters of the first graphs (park_rebuild_log)
@@ -9409,6 +9896,70 @@ index ea20062a6..2b499f410 100644
 +        park_watch_tag    = "after the unpark";
 +    }
 +    return ok;
++}
++
++int llama_context::park_leftover_check(const char * when) {
++    // the GPU devices of the model
++    std::vector<ggml_backend_dev_t> devs;
++    for (const auto & d : model.devices) {
++        if (d.dev && ggml_backend_dev_type(d.dev) != GGML_BACKEND_DEVICE_TYPE_CPU &&
++                std::find(devs.begin(), devs.end(), d.dev) == devs.end()) {
++            devs.push_back(d.dev);
++        }
++    }
++    struct left_t {
++        ggml_backend_dev_t dev;
++        std::string owner, role;
++        size_t size;
++    };
++    struct visit_t {
++        const std::vector<ggml_backend_dev_t> * devs;
++        std::vector<left_t> left;
++    } v { &devs, {} };
++    ggml_backend_buffer_visit_live([](ggml_backend_buffer_t b, void * user) {
++        auto * vv = (visit_t *) user;
++        const size_t size = ggml_backend_buffer_get_size(b);
++        if (size == 0 || ggml_backend_buffer_is_host(b)) {
++            return;
++        }
++        ggml_backend_dev_t d = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b));
++        if (!d || std::find(vv->devs->begin(), vv->devs->end(), d) == vv->devs->end()) {
++            return;
++        }
++        const char * label = ggml_backend_buffer_get_label(b);
++        const enum ggml_backend_buffer_usage u = ggml_backend_buffer_get_usage(b);
++        std::string role = label[0] ? label : u == GGML_BACKEND_BUFFER_USAGE_WEIGHTS ? "weights"
++                                            : u == GGML_BACKEND_BUFFER_USAGE_COMPUTE ? "compute buffer" : "buffer";
++        const char * owner = ggml_backend_buffer_get_owner(b);
++        vv->left.push_back({ d, owner[0] ? owner : "unknown owner", role, size });
++    }, &v);
++    // the pool and the BLAS workspaces of the GPU backends (CUDA/HIP): runtime memory of ours, not buffers
++    for (const auto & b : backends) {
++        const auto q = llama_hold_query(b.get());
++        for (const char * k : { "pool_mib", "blas_ws_mib" }) {
++            const auto it = q.find(k);
++            const double mib = it != q.end() ? atof(it->second.c_str()) : 0.0;
++            if (mib >= 0.5) {
++                v.left.push_back({ ggml_backend_get_device(b.get()), owner_name(), strcmp(k, "pool_mib") == 0 ? "memory pool" : "BLAS workspace",
++                    (size_t) (mib * 1048576.0) });
++            }
++        }
++    }
++    if (v.left.empty()) {
++        for (ggml_backend_dev_t d : devs) {
++            LLAMA_LOG_INFO("%s: %s: nothing of this process is left on %s (no buffer, pool or BLAS workspace; the runtime only: "
++                "streams, kernel code, scratch)\n", __func__, when, ggml_backend_dev_name(d));
++        }
++        return 0;
++    }
++    size_t total = 0;
++    for (const auto & l : v.left) {
++        total += l.size;
++        LLAMA_LOG_WARN("%s: %s: %s still holds a buffer of this process: %s, %s, %.2f MiB\n", __func__, when,
++            ggml_backend_dev_name(l.dev), l.owner.c_str(), l.role.c_str(), l.size / 1048576.0);
++    }
++    LLAMA_LOG_WARN("%s: %s: %zu buffers, %.2f MiB left on the device besides the runtime\n", __func__, when, v.left.size(), total / 1048576.0);
++    return (int) v.left.size();
 +}
 +
 +void llama_context::placement_check(const char * when) {
@@ -10185,6 +10736,8 @@ index ea20062a6..2b499f410 100644
 +    }
 +    if (cparams.ctx_other) {
 +        why = "the memory shared with another context";
++    } else if (model.ctx_list().size() > 1) {
++        why = "another context of the model (its backends stay on this device)";
 +    } else if (moe_cache) {
 +        why = "the MoE cache";
 +    } else if (buf_layer_inp_dev) {
@@ -10295,7 +10848,7 @@ index ea20062a6..2b499f410 100644
  
  // deprecated
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 39c5619df..eed67a083 100644
+index 39c5619df..73a47a419 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -19,6 +19,7 @@
@@ -10306,7 +10859,7 @@ index 39c5619df..eed67a083 100644
  
  class llama_io_read_i;
  class llama_io_write_i;
-@@ -379,6 +380,165 @@ private:
+@@ -379,6 +380,188 @@ private:
  
      bool sched_need_reserve = true;
  
@@ -10415,6 +10968,29 @@ index 39c5619df..eed67a083 100644
 +    int  park_rebuild_left = 0;
 +    std::map<std::string, double> park_rebuild_ref;
 +
++    // DECISIONS 64: the park handles every device buffer of the runner, whatever it is for
++    struct park_mem_stats {
++        size_t kv_bytes = 0;
++        size_t rs_bytes = 0; // the recurrent state
++        size_t other_bytes = 0; // other memory buffers (the general buffer park)
++        double kv_ms = 0, rs_ms = 0, rs_host_ms = 0, rs_copy_ms = 0, other_ms = 0;
++        bool   has_rs = false;
++        std::string kernel; // the kernel's memory counters around the copies into host memory (park)
++    };
++    // this context's memory (every part: the K/V, the recurrent state, any other memory buffer) to the host or back; all or
++    // nothing: false leaves it as it was (err: why)
++    bool park_memory(bool to_park, const std::function<bool(uint32_t il)> & stay_host, park_mem_stats & st, std::string & err);
++public:
++    // the park of a context made on the same model as the one parked (an MTP draft context, ...): its own parts only (the
++    // weights are the model's, the parked context moves them): memory, compute buffers, runtime state; all or nothing
++    bool park_own(bool to_park, std::string & err);
++    const char * owner_name() const; // the owner of this context's buffers in the list of what a park leaves ("context", "MTP context")
++private:
++    // after a park: every live buffer still on the device (not the runtime: streams, kernel code, scratch), a WARN each with its
++    // owner, role and size; returns their count
++    int  park_leftover_check(const char * when);
++    uint64_t graph_model_epoch = 0; // the model's placement epoch the current graph was built at
++
 +public:
 +    // dynamic KV: room for n_tokens new tokens after the cells in use, in one step (llama_memory_reserve)
 +    bool     zones_reserve(uint32_t n_tokens);
@@ -10473,7 +11049,7 @@ index 39c5619df..eed67a083 100644
      // true until then, because the first output_reserve() runs before any graph is reserved
      bool graph_has_logits = true;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a1ec67e26..e850f434a 100644
+index a1ec67e26..f8deb92e7 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -6,12 +6,14 @@
@@ -10625,7 +11201,7 @@ index a1ec67e26..e850f434a 100644
          slot_info sinfo;
  
          bool res = true;
-@@ -2944,6 +3020,1546 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
+@@ -2944,6 +3020,1505 @@ void llama_kv_cache::state_clear(llama_seq_id seq_id, uint32_t strm, const slot_
      }
  }
  
@@ -11016,57 +11592,8 @@ index a1ec67e26..e850f434a 100644
 +    }
 +};
 +
-+// the kernel's memory counters (Linux /proc/vmstat, system-wide) around a relayout: what the host memory cost apart from the
-+// copy itself (huge page faults and their fallbacks, direct compaction and reclaim, page migration, swap); docs/DECISIONS.md 60
-+struct kv_vmstat {
-+    enum { THP_FAULT, THP_FALLBACK, COMPACT_STALL, COMPACT_OK, MIGRATED, ALLOCSTALL, SCAN_DIRECT, PSWPIN, PSWPOUT, MAJFAULT, COUNT };
-+    int64_t v[COUNT] = {};
-+    bool ok = false;
-+    void read() {
-+#if defined(__linux__)
-+        FILE * f = fopen("/proc/vmstat", "r");
-+        if (!f) {
-+            return;
-+        }
-+        char name[128];
-+        long long x = 0;
-+        while (fscanf(f, "%127s %lld", name, &x) == 2) {
-+            const std::string s = name;
-+            int i = -1;
-+            if      (s == "thp_fault_alloc")    i = THP_FAULT;
-+            else if (s == "thp_fault_fallback") i = THP_FALLBACK;
-+            else if (s == "compact_stall")      i = COMPACT_STALL;
-+            else if (s == "compact_success")    i = COMPACT_OK;
-+            else if (s == "pgmigrate_success")  i = MIGRATED;
-+            else if (s.rfind("allocstall", 0) == 0) i = ALLOCSTALL;
-+            else if (s == "pgscan_direct")      i = SCAN_DIRECT;
-+            else if (s == "pswpin")             i = PSWPIN;
-+            else if (s == "pswpout")            i = PSWPOUT;
-+            else if (s == "pgmajfault")         i = MAJFAULT;
-+            if (i >= 0) {
-+                v[i] += x;
-+            }
-+        }
-+        fclose(f);
-+        ok = true;
-+#endif
-+    }
-+    // the difference since `a` as one log clause
-+    std::string since(const kv_vmstat & a) const {
-+        if (!ok || !a.ok) {
-+            return "no kernel memory counters";
-+        }
-+        int64_t d[COUNT];
-+        for (int i = 0; i < COUNT; ++i) {
-+            d[i] = v[i] - a.v[i];
-+        }
-+        return format("kernel, system-wide: huge page faults %lld (fallback to small pages %lld), direct compaction %lld (%lld succeeded), "
-+            "pages migrated %lld, direct reclaim %lld stalls (%lld pages scanned), swap in %lld out %lld, major faults %lld",
-+            (long long) d[THP_FAULT], (long long) d[THP_FALLBACK], (long long) d[COMPACT_STALL], (long long) d[COMPACT_OK],
-+            (long long) d[MIGRATED], (long long) d[ALLOCSTALL], (long long) d[SCAN_DIRECT], (long long) d[PSWPIN], (long long) d[PSWPOUT],
-+            (long long) d[MAJFAULT]);
-+    }
-+};
++// the kernel's memory counters around a relayout (llama_vmstat, llama-memory.h); docs/DECISIONS.md 60
++using kv_vmstat = llama_vmstat;
 +
 +// the pages of fresh host areas a copy is about to write, faulted in by a few threads ahead of it: the kernel zeroes a page on
 +// its first write, and one thread copying and faulting page by page was most of a park (docs/DECISIONS.md 59). Blocks of 32 MiB
@@ -12122,6 +12649,14 @@ index a1ec67e26..e850f434a 100644
 +            b ? ggml_backend_buffer_name(b) : "-", b && ggml_backend_buffer_is_host(b) ? "host memory" : "device memory",
 +            is_flex(ikv) ? ", a flex layer" : "", copy_why[ikv].empty() ? "no growable buffer was made for it" : copy_why[ikv].c_str());
 +    }
++    // the new buffers' role, for the list of what a park leaves on a device (docs/DECISIONS.md 64)
++    for (const auto & layer : layers) {
++        for (const ggml_tensor * t : { layer.k, layer.v }) {
++            if (t && t->buffer && ggml_backend_buffer_get_label(t->buffer)[0] == '\0') {
++                ggml_backend_buffer_set_label(t->buffer, "K/V");
++            }
++        }
++    }
 +    if (only_targets) {
 +        return true;
 +    }
@@ -12172,7 +12707,7 @@ index a1ec67e26..e850f434a 100644
  //
  // llama_kv_cache_context
  //
-@@ -3096,3 +4712,112 @@ void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama
+@@ -3096,3 +4671,125 @@ void llama_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const llama
  void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
      kv->get_prev_tokens(ubatch, n, res);
  }
@@ -12221,6 +12756,19 @@ index a1ec67e26..e850f434a 100644
 +    if (layers.empty()) {
 +        return true;
 +    }
++    // the cache's other device buffers (the rotation matrices) go whole through the general buffer park, first: a failure there
++    // leaves the K/V untouched (docs/DECISIONS.md 64)
++    if (!attn_rot_bufs.park(to_host)) {
++        return false;
++    }
++    const bool ok_kv = park_kv_cells(to_host, stay_host);
++    if (!ok_kv) {
++        attn_rot_bufs.park(!to_host);
++    }
++    return ok_kv;
++}
++
++bool llama_kv_cache::park_kv_cells(bool to_host, const std::function<bool(uint32_t il)> & stay_host) {
 +    relayout_target.assign(layers.size(), nullptr);
 +    if (to_host) {
 +        park_bufts.assign(layers.size(), nullptr);
@@ -12286,7 +12834,7 @@ index a1ec67e26..e850f434a 100644
 +    return true;
 +}
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 5aafbebb3..424cebf83 100644
+index 5aafbebb3..b9dedfcba 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -5,6 +5,8 @@
@@ -12298,7 +12846,7 @@ index 5aafbebb3..424cebf83 100644
  #include <unordered_map>
  #include <vector>
  
-@@ -258,7 +260,80 @@ public:
+@@ -258,7 +260,84 @@ public:
      // note: used by n-gram input embeddings
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
  
@@ -12311,6 +12859,7 @@ index 5aafbebb3..424cebf83 100644
 +    // (growable sections again where possible); a full relayout at the current size, the used rows are copied
 +    // stay_host (back only): the model layers whose K/V stays in the host buffer (flex layers still off: their K/V comes back
 +    // with the layer, in its flex move)
++    // the cache's other device buffers (rotation matrices) go with it whole (docs/DECISIONS.md 64)
 +    bool park_kv(bool to_host, const std::function<bool(uint32_t il)> & stay_host = nullptr);
 +    // the device bytes park_kv(false, stay_host) puts back (parked), or the K/V on a device now (not parked), without the layers
 +    // stay_host keeps on the host
@@ -12369,6 +12918,9 @@ index 5aafbebb3..424cebf83 100644
 +    };
 +    std::map<int32_t, flex_kv> flex_kv_layers;
 +
++    // park_kv without the rotation matrices: the K/V cells of every layer
++    bool park_kv_cells(bool to_host, const std::function<bool(uint32_t il)> & stay_host);
++
 +    // relayout: the buffer type of each layer instead of its current one (null = keep), set by park_kv
 +    std::vector<ggml_backend_buffer_type_t> relayout_target;
 +    bool relayout_targets_only = false; // flex_move: the layers without a target keep their buffers
@@ -12410,15 +12962,81 @@ index 85a8e0f75..4ed90bffe 100644
          assert(i < pos.size());
          assert((pos[i] < 0 && pos[i] == -1) || pos[i] >= 0);
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index 9213ac1dc..ac25053df 100644
+index 9213ac1dc..f91f17d72 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
-@@ -435,6 +435,107 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_recurrent::memory_brea
+@@ -435,6 +435,23 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_recurrent::memory_brea
      return ctxs_bufs.memory_breakdown();
  }
  
-+// dual-buffer fork, llama_park: the tensors of a buffer's context with their offsets in it
-+static std::vector<std::pair<ggml_tensor *, size_t>> rs_park_tensors(ggml_context * ctx, ggml_backend_buffer_t buf) {
++// dual-buffer fork, llama_park (docs/DECISIONS.md 63, 64): the state's buffers go whole through the general buffer park
++bool llama_memory_recurrent::park_rs(bool to_park, size_t * bytes, llama_memory_bufs::park_stats * st) {
++    llama_memory_bufs::park_stats s;
++    const bool ok = ctxs_bufs.park(to_park, &s);
++    if (bytes) {
++        *bytes = ok ? s.bytes : 0;
++    }
++    if (st) {
++        *st = s;
++    }
++    return ok;
++}
++
++size_t llama_memory_recurrent::park_device_bytes() const {
++    return ctxs_bufs.park_device_bytes();
++}
++
+ llama_memory_context_ptr llama_memory_recurrent::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
+     do {
+         balloc.split_reset();
+diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
+index 6442fc1c1..9d3e474ac 100644
+--- a/src/llama-memory-recurrent.h
++++ b/src/llama-memory-recurrent.h
+@@ -55,6 +55,13 @@ public:
+ 
+     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ 
++    // dual-buffer fork, llama_park: park = the state's device buffers to fresh host memory (whole, the rows of the rollback
++    // snapshots too), the device buffers freed; unpark = back into new buffers of the same types. All or nothing: false
++    // leaves everything as it was. bytes: the bytes copied
++    bool   park_rs(bool to_park, size_t * bytes = nullptr, llama_memory_bufs::park_stats * st = nullptr);
++    // the device bytes of the state: now, or parked what the unpark puts back
++    size_t park_device_bytes() const;
++
+     bool prepare(const std::vector<llama_ubatch> & ubatches);
+ 
+     // find a contiguous slot of memory cells and emplace the ubatch there
+diff --git a/src/llama-memory.cpp b/src/llama-memory.cpp
+index 042aab608..a61ee0750 100644
+--- a/src/llama-memory.cpp
++++ b/src/llama-memory.cpp
+@@ -1,8 +1,12 @@
+ #include "llama-memory.h"
+ 
+ #include "llama-ext.h"
++#include "llama-impl.h"
+ #include "llama-io.h"
+ 
++#include "ggml-backend.h"
++
++#include <cstdio>
+ #include <set>
+ #include <stdexcept>
+ #include <string>
+@@ -91,12 +95,168 @@ ggml_backend_buffer_t llama_memory_bufs::emplace(ggml_context_ptr ctx, ggml_back
+ 
+     // initialize the buffer to avoid NaNs in the padding
+     ggml_backend_buffer_clear(buf.get(), 0);
++    ggml_backend_buffer_set_label(buf.get(), name); // its role, in the list of what a park leaves on a device
+ 
+     bufs.emplace_back(std::move(ctx), std::move(buf));
+ 
+     return bufs.back().second.get();
+ }
+ 
++// the tensors of a buffer's context with their offsets in it
++static std::vector<std::pair<ggml_tensor *, size_t>> llama_park_tensors(ggml_context * ctx, ggml_backend_buffer_t buf) {
 +    std::vector<std::pair<ggml_tensor *, size_t>> res;
 +    const char * base = (const char *) ggml_backend_buffer_get_base(buf);
 +    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
@@ -12429,27 +13047,28 @@ index 9213ac1dc..ac25053df 100644
 +    return res;
 +}
 +
-+bool llama_memory_recurrent::park_rs(bool to_park, size_t * bytes) {
-+    if (bytes) {
-+        *bytes = 0;
++bool llama_memory_bufs::park(bool to_park, park_stats * st) {
++    park_stats s;
++    if (st) {
++        *st = s;
 +    }
-+    const bool parked = !park_bufts.empty();
-+    if (to_park == parked || ctxs_bufs.no_alloc) {
++    if (to_park == is_parked() || no_alloc) {
 +        return true;
 +    }
-+    const size_t n = ctxs_bufs.bufs.size();
++    const size_t n = bufs.size();
 +    // every new buffer first (all or nothing), then the copies, then the switch
++    const int64_t t0 = ggml_time_us();
 +    std::vector<ggml_backend_buffer_ptr> fresh(n);
 +    for (size_t i = 0; i < n; ++i) {
-+        ggml_backend_buffer_t buf = ctxs_bufs.bufs[i].second.get();
++        ggml_backend_buffer_t buf = bufs[i].second.get();
 +        if (to_park) {
-+            if (ggml_backend_buffer_is_host(buf)) {
++            if (!buf || ggml_backend_buffer_is_host(buf) || ggml_backend_buffer_get_size(buf) == 0) {
 +                continue;
 +            }
 +            // fresh host pages from the OS (zero, pageable), as the parked K/V
 +            fresh[i].reset(ggml_backend_cpu_buffer_reserve(ggml_backend_buffer_get_size(buf)));
 +        } else {
-+            if (park_bufts[i] == nullptr) {
++            if (i >= park_bufts.size() || park_bufts[i] == nullptr) {
 +                continue;
 +            }
 +            fresh[i].reset(ggml_backend_buft_alloc_buffer(park_bufts[i], park_sizes[i]));
@@ -12458,22 +13077,24 @@ index 9213ac1dc..ac25053df 100644
 +            }
 +        }
 +        if (!fresh[i]) {
-+            LLAMA_LOG_WARN("%s: no %s memory for the %.2f MiB of the recurrent state\n", __func__, to_park ? "host" : "device",
-+                (to_park ? ggml_backend_buffer_get_size(buf) : park_sizes[i]) / 1048576.0);
++            LLAMA_LOG_WARN("%s: no %s memory for the %.2f MiB of the %s\n", __func__, to_park ? "host" : "device",
++                (to_park ? ggml_backend_buffer_get_size(buf) : park_sizes[i]) / 1048576.0, ggml_backend_buffer_get_label(buf));
 +            return false;
 +        }
++        ggml_backend_buffer_set_label(fresh[i].get(), ggml_backend_buffer_get_label(buf));
++        s.n_bufs++;
 +    }
++    const int64_t t1 = ggml_time_us();
 +    std::vector<ggml_backend_buffer_type_t> bufts(to_park ? n : 0, nullptr);
 +    std::vector<size_t>                     sizes(to_park ? n : 0, 0);
-+    size_t moved = 0;
 +    for (size_t i = 0; i < n; ++i) {
 +        if (!fresh[i]) {
 +            continue;
 +        }
-+        auto & [ctx, buf] = ctxs_bufs.bufs[i];
++        auto & [ctx, buf] = bufs[i];
 +        char * base = (char *) ggml_backend_buffer_get_base(fresh[i].get());
 +        const char * old_base = (const char *) ggml_backend_buffer_get_base(buf.get());
-+        for (auto & [t, off] : rs_park_tensors(ctx.get(), buf.get())) {
++        for (auto & [t, off] : llama_park_tensors(ctx.get(), buf.get())) {
 +            const size_t nb = ggml_nbytes(t);
 +            if (to_park) {
 +                ggml_backend_tensor_get(t, base + off, 0, nb);
@@ -12485,7 +13106,7 @@ index 9213ac1dc..ac25053df 100644
 +                ggml_backend_tensor_alloc(fresh[i].get(), t, base + off);
 +                ggml_backend_tensor_set(t, old_base + off, 0, nb);
 +            }
-+            moved += nb;
++            s.bytes += nb;
 +        }
 +        if (to_park) {
 +            bufts[i] = ggml_backend_buffer_get_type(buf.get());
@@ -12496,60 +13117,130 @@ index 9213ac1dc..ac25053df 100644
 +    }
 +    park_bufts = std::move(bufts);
 +    park_sizes = std::move(sizes);
-+    if (bytes) {
-+        *bytes = moved;
++    s.host_ms = (t1 - t0) / 1000.0;
++    s.copy_ms = (ggml_time_us() - t1) / 1000.0;
++    if (st) {
++        *st = s;
 +    }
 +    return true;
 +}
 +
-+size_t llama_memory_recurrent::park_device_bytes() const {
++size_t llama_memory_bufs::park_device_bytes() const {
 +    size_t res = 0;
-+    if (!park_bufts.empty()) {
++    if (is_parked()) {
 +        for (size_t i = 0; i < park_bufts.size(); ++i) {
 +            res += park_bufts[i] ? park_sizes[i] : 0;
 +        }
 +        return res;
 +    }
-+    for (const auto & [_, buf] : ctxs_bufs) {
-+        if (!ggml_backend_buffer_is_host(buf.get())) {
++    for (const auto & [_, buf] : bufs) {
++        if (buf && !ggml_backend_buffer_is_host(buf.get())) {
 +            res += ggml_backend_buffer_get_size(buf.get());
 +        }
 +    }
 +    return res;
 +}
 +
- llama_memory_context_ptr llama_memory_recurrent::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
-     do {
-         balloc.split_reset();
-diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
-index 6442fc1c1..b7c07dfe8 100644
---- a/src/llama-memory-recurrent.h
-+++ b/src/llama-memory-recurrent.h
-@@ -55,6 +55,13 @@ public:
++//
++// llama_vmstat
++//
++
++void llama_vmstat::read() {
++#if defined(__linux__)
++    FILE * f = fopen("/proc/vmstat", "r");
++    if (!f) {
++        return;
++    }
++    char name[128];
++    long long x = 0;
++    while (fscanf(f, "%127s %lld", name, &x) == 2) {
++        const std::string s = name;
++        int i = -1;
++        if      (s == "thp_fault_alloc")    i = THP_FAULT;
++        else if (s == "thp_fault_fallback") i = THP_FALLBACK;
++        else if (s == "compact_stall")      i = COMPACT_STALL;
++        else if (s == "compact_success")    i = COMPACT_OK;
++        else if (s == "pgmigrate_success")  i = MIGRATED;
++        else if (s.rfind("allocstall", 0) == 0) i = ALLOCSTALL;
++        else if (s == "pgscan_direct")      i = SCAN_DIRECT;
++        else if (s == "pswpin")             i = PSWPIN;
++        else if (s == "pswpout")            i = PSWPOUT;
++        else if (s == "pgmajfault")         i = MAJFAULT;
++        if (i >= 0) {
++            v[i] += x;
++        }
++    }
++    fclose(f);
++    ok = true;
++#endif
++}
++
++std::string llama_vmstat::since(const llama_vmstat & a) const {
++    if (!ok || !a.ok) {
++        return "no kernel memory counters";
++    }
++    int64_t d[COUNT];
++    for (int i = 0; i < COUNT; ++i) {
++        d[i] = v[i] - a.v[i];
++    }
++    return format("kernel, system-wide: huge page faults %lld (fallback to small pages %lld), direct compaction %lld (%lld succeeded), "
++        "pages migrated %lld, direct reclaim %lld stalls (%lld pages scanned), swap in %lld out %lld, major faults %lld",
++        (long long) d[THP_FAULT], (long long) d[THP_FALLBACK], (long long) d[COMPACT_STALL], (long long) d[COMPACT_OK],
++        (long long) d[MIGRATED], (long long) d[ALLOCSTALL], (long long) d[SCAN_DIRECT], (long long) d[PSWPIN], (long long) d[PSWPOUT],
++        (long long) d[MAJFAULT]);
++}
++
+ std::map<ggml_backend_buffer_type_t, size_t> llama_memory_bufs::memory_breakdown() const {
+     std::map<ggml_backend_buffer_type_t, size_t> ret;
+     for (const auto & [ctx, buf] : bufs) {
+diff --git a/src/llama-memory.h b/src/llama-memory.h
+index 37d01ed11..468f5e85f 100644
+--- a/src/llama-memory.h
++++ b/src/llama-memory.h
+@@ -6,6 +6,7 @@
+ #include <map>
+ #include <memory>
+ #include <functional>
++#include <string>
+ #include <vector>
  
-     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
+ struct llama_ubatch;
+@@ -56,6 +57,35 @@ struct llama_memory_bufs {
+     std::vector<std::pair<ggml_context_ptr, ggml_backend_buffer_ptr>> bufs;
  
-+    // dual-buffer fork, llama_park: park = the state's device buffers to fresh host memory (whole, the rows of the rollback
-+    // snapshots too), the device buffers freed; unpark = back into new buffers of the same types. All or nothing: false
-+    // leaves everything as it was. bytes: the bytes copied
-+    bool   park_rs(bool to_park, size_t * bytes = nullptr);
-+    // the device bytes of the state: now, or parked what the unpark puts back
+     const bool no_alloc;
++
++    // dual-buffer fork, llama_park (docs/DECISIONS.md 63, 64): park = every device buffer goes whole to fresh host memory (the
++    // tensors keep their offsets in it), the device buffers are freed; unpark = back into new buffers of the same types. It works
++    // on any memory whose tensors live in these buffers, whatever they are for. All or nothing: false leaves everything as it was
++    struct park_stats {
++        size_t bytes   = 0; // copied
++        size_t n_bufs  = 0; // buffers moved
++        double host_ms = 0; // the fresh host memory (park) or the new device buffers (unpark)
++        double copy_ms = 0; // the copies
++    };
++    bool   park(bool to_park, park_stats * st = nullptr);
++    bool   is_parked() const { return !park_bufts.empty(); }
++    // the device bytes: now, or parked what the unpark puts back
 +    size_t park_device_bytes() const;
 +
-     bool prepare(const std::vector<llama_ubatch> & ubatches);
- 
-     // find a contiguous slot of memory cells and emplace the ubatch there
-@@ -128,6 +135,10 @@ private:
-     // ggml contexts for the RS cache along with the allocated backend buffers:
-     llama_memory_bufs ctxs_bufs;
- 
-+    // parked (park_rs): per entry of ctxs_bufs the device buffer type it came from (nullptr: a host buffer, not moved)
-+    std::vector<ggml_backend_buffer_type_t> park_bufts;
++    std::vector<ggml_backend_buffer_type_t> park_bufts; // parked: per entry of bufs the device type it came from (nullptr: not moved)
 +    std::vector<size_t>                     park_sizes;
++};
 +
-     // true if no layers - can happen if the layer filter removes all layers
-     bool is_empty() const;
++// dual-buffer fork: the kernel's memory counters (Linux /proc/vmstat, system-wide) around a copy into host memory: what the host
++// memory cost apart from the copy itself (huge page faults and their fallbacks, direct compaction and reclaim, page migration,
++// swap); docs/DECISIONS.md 60, 64
++struct llama_vmstat {
++    enum { THP_FAULT, THP_FALLBACK, COMPACT_STALL, COMPACT_OK, MIGRATED, ALLOCSTALL, SCAN_DIRECT, PSWPIN, PSWPOUT, MAJFAULT, COUNT };
++    int64_t v[COUNT] = {};
++    bool ok = false;
++    void read();
++    // the difference since `a` as one log clause
++    std::string since(const llama_vmstat & a) const;
+ };
  
+ enum llama_memory_status {
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
 index d84143c91..2625be766 100644
 --- a/src/llama-model-loader.cpp
@@ -12776,10 +13467,16 @@ index ed59079a4..edd688a6a 100644
      size_t n_tensors_moved = 0;
      std::string first_tensor_moved_name;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 0b063e845..f1ecbdd43 100644
+index 0b063e845..0bcc24156 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -31,10 +31,13 @@
+@@ -26,15 +26,19 @@
+ #include "ggml-cpp.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cassert>
+ #include <cfloat>
  #include <cstdint>
  #include <cstring>
  #include <cmath>
@@ -12793,7 +13490,7 @@ index 0b063e845..f1ecbdd43 100644
  #include <sstream>
  #include <stdexcept>
  #include <string>
-@@ -1224,8 +1227,170 @@ llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op
+@@ -1224,8 +1228,170 @@ llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op
      return fallback;
  }
  
@@ -12965,7 +13662,7 @@ index 0b063e845..f1ecbdd43 100644
      buft_list_t buft_list;
  
      // add ACCEL buffer types
-@@ -1246,7 +1411,11 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
+@@ -1246,7 +1412,11 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
      // generally, this will be done using the first device in the list
      // a better approach would be to handle this on a weight-by-weight basis using the offload_op
      // function of the device to determine if it would benefit from being stored in a host buffer
@@ -12978,7 +13675,7 @@ index 0b063e845..f1ecbdd43 100644
          for (const auto & dev : devices) {
              ggml_backend_buffer_type_t buft = ggml_backend_dev_host_buffer_type(dev.dev);
              if (buft) {
-@@ -1254,6 +1423,9 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
+@@ -1254,6 +1424,9 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
                  break;
              }
          }
@@ -12988,7 +13685,7 @@ index 0b063e845..f1ecbdd43 100644
      }
  
      // add extra buffer types
-@@ -1275,6 +1447,10 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
+@@ -1275,6 +1448,10 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
          }
      }
  
@@ -12999,7 +13696,19 @@ index 0b063e845..f1ecbdd43 100644
      // add the CPU buffer type
      for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
          ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-@@ -1360,6 +1536,28 @@ struct llama_model::impl {
+@@ -1341,6 +1518,11 @@ struct llama_model::impl {
+ 
+     uint64_t n_elements = 0;
+ 
++    // dual-buffer fork (docs/DECISIONS.md 64): the contexts made on the model, and a counter of its weight moves
++    std::mutex                   ctx_mtx;
++    std::vector<llama_context *> ctxs;
++    std::atomic<uint64_t>        placement_epoch { 1 };
++
+     size_t n_bytes = 0;
+ 
+     std::string desc_str;
+@@ -1360,6 +1542,28 @@ struct llama_model::impl {
      buft_list_t cpu_buft_list;
      std::map<ggml_backend_dev_t, buft_list_t> gpu_buft_list;
  
@@ -13028,7 +13737,7 @@ index 0b063e845..f1ecbdd43 100644
      struct layer_dev {
          ggml_backend_dev_t dev;
          buft_list_t * buft_list;
-@@ -1714,8 +1912,188 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1714,8 +1918,188 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      LLAMA_LOG_INFO("%s: loading model tensors, this can take a while... (load_mode = %s)\n",
          __func__, load_mode_name);
  
@@ -13218,7 +13927,7 @@ index 0b063e845..f1ecbdd43 100644
      for (const auto & dev : devices) {
          buft_list_t buft_list = make_gpu_buft_list(dev.dev, split_mode, tensor_split);
          // add CPU buffer types as a fallback
-@@ -1763,6 +2141,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1763,6 +2147,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
      const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
@@ -13242,7 +13951,7 @@ index 0b063e845..f1ecbdd43 100644
      auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
          const bool is_swa = il < n_layer_all && hparams.is_swa(il);
          if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
-@@ -1975,10 +2370,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1975,10 +2376,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              (output_s || output_in_s)) {
          throw std::runtime_error("output scales require a separate output weight");
      }
@@ -13278,7 +13987,7 @@ index 0b063e845..f1ecbdd43 100644
          }
      }
  
-@@ -2088,6 +2507,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2088,6 +2513,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              buf_ptrs.emplace_back(buf.get());
          }
  
@@ -13288,7 +13997,7 @@ index 0b063e845..f1ecbdd43 100644
          pimpl->ctxs_bufs.emplace_back(std::move(ctx_ptr), std::move(bufs));
  
          ctx_bufs.emplace_back(ctx, std::move(buf_ptrs));
-@@ -2144,6 +2566,682 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2144,6 +2572,722 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      load_tensors_hadamard();
  
@@ -13515,6 +14224,13 @@ index 0b063e845..f1ecbdd43 100644
 +}
 +
 +bool llama_model::park_move(bool to_gpu, size_t * bytes, bool from_file, bool flex_back, bool keep_prev) const {
++    // the weights' new buffers belong to the model, whichever context moves them (docs/DECISIONS.md 64)
++    const char * owner_prev = ggml_backend_buffer_owner_scope("model");
++    struct owner_restore {
++        const char * prev;
++        ~owner_restore() { ggml_backend_buffer_owner_scope(prev); }
++    } owner_restore_ { owner_prev };
++    placement_changed(); // every context builds its next graph again (docs/DECISIONS.md 64)
 +    // park: every group (flex layers and park copies) off the device, the placement before it is kept; unpark: back to it
 +    // (the park copies are host buffers: the upload is a DMA from pinned memory)
 +    size_t moved = 0;
@@ -13597,7 +14313,31 @@ index 0b063e845..f1ecbdd43 100644
 +    return res;
 +}
 +
++void llama_model::ctx_register(llama_context * ctx) const {
++    std::lock_guard<std::mutex> lock(pimpl->ctx_mtx);
++    pimpl->ctxs.push_back(ctx);
++}
++
++void llama_model::ctx_unregister(llama_context * ctx) const {
++    std::lock_guard<std::mutex> lock(pimpl->ctx_mtx);
++    pimpl->ctxs.erase(std::remove(pimpl->ctxs.begin(), pimpl->ctxs.end(), ctx), pimpl->ctxs.end());
++}
++
++std::vector<llama_context *> llama_model::ctx_list() const {
++    std::lock_guard<std::mutex> lock(pimpl->ctx_mtx);
++    return pimpl->ctxs;
++}
++
++uint64_t llama_model::placement_epoch() const {
++    return pimpl->placement_epoch.load();
++}
++
++void llama_model::placement_changed() const {
++    pimpl->placement_epoch++;
++}
++
 +size_t llama_model::park_demote() const {
++    placement_changed(); // every context builds its next graph again (docs/DECISIONS.md 64)
 +    // what the demote needs: the repackable weights of the parked groups not demoted yet
 +    size_t need = 0;
 +    for (const auto & [il, fl] : pimpl->flex) {
@@ -13680,6 +14420,7 @@ index 0b063e845..f1ecbdd43 100644
 +}
 +
 +size_t llama_model::park_drop_demoted() const {
++    placement_changed(); // every context builds its next graph again (docs/DECISIONS.md 64)
 +    size_t freed = 0;
 +    for (auto & [il, fl] : pimpl->flex) {
 +        if (!fl.demoted) {
@@ -13711,6 +14452,7 @@ index 0b063e845..f1ecbdd43 100644
 +}
 +
 +bool llama_model::move_device(ggml_backend_dev_t from, ggml_backend_dev_t to) {
++    placement_changed(); // every context builds its next graph again (docs/DECISIONS.md 64)
 +    if (!from || !to || from == to) {
 +        return from == to;
 +    }
@@ -13864,6 +14606,13 @@ index 0b063e845..f1ecbdd43 100644
 +}
 +
 +bool llama_model::flex_move_part(int il, bool exps, bool to_gpu, bool from_file) const {
++    // the weights' new buffers belong to the model, whichever context moves them (docs/DECISIONS.md 64)
++    const char * owner_prev = ggml_backend_buffer_owner_scope("model");
++    struct owner_restore {
++        const char * prev;
++        ~owner_restore() { ggml_backend_buffer_owner_scope(prev); }
++    } owner_restore_ { owner_prev };
++    placement_changed(); // every context builds its next graph again (docs/DECISIONS.md 64)
 +    auto & fl = pimpl->flex.at(il);
 +    bool & on_gpu = exps ? fl.exps_on_gpu : fl.on_gpu;
 +    if (on_gpu == to_gpu) {
@@ -13971,7 +14720,7 @@ index 0b063e845..f1ecbdd43 100644
      return true;
  }
  
-@@ -2783,6 +3881,15 @@ void llama_model::print_info() const {
+@@ -2783,6 +3927,15 @@ void llama_model::print_info() const {
  }
  
  ggml_backend_dev_t llama_model::dev_layer(int il) const {
@@ -13987,7 +14736,7 @@ index 0b063e845..f1ecbdd43 100644
      return pimpl->dev_layer.at(il).dev;
  }
  
-@@ -3525,10 +4632,17 @@ llama_model_params llama_model_default_params() {
+@@ -3525,10 +4678,17 @@ llama_model_params llama_model_default_params() {
          /*.progress_callback           =*/ nullptr,
          /*.progress_callback_user_data =*/ nullptr,
          /*.kv_overrides                =*/ nullptr,
@@ -14006,7 +14755,7 @@ index 0b063e845..f1ecbdd43 100644
          /*.load_mtp                    =*/ false,
      };
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 9c0a51f3d..5587f8e7b 100644
+index 9c0a51f3d..91e762d44 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
 @@ -763,6 +763,9 @@ struct llama_rope_params {
@@ -14029,7 +14778,7 @@ index 9c0a51f3d..5587f8e7b 100644
      // for keeping track of associated LoRA adapters
      std::unordered_set<llama_adapter_lora *> loras;
  
-@@ -969,6 +975,55 @@ struct llama_model {
+@@ -969,6 +975,64 @@ struct llama_model {
      const float * tensor_split() const;
  
      uint32_t n_gpu_layers() const;
@@ -14082,10 +14831,19 @@ index 9c0a51f3d..5587f8e7b 100644
 +    size_t park_demote() const;
 +    size_t park_drop_demoted() const; // frees the repacked copies, returns their bytes
 +    size_t park_demoted_bytes() const;
++
++    // dual-buffer fork (docs/DECISIONS.md 64): the contexts made on this model (a target and its MTP draft context, ...). A park
++    // of one parks the others' own device parts too, and a weight move (park, unpark, flex move, demote) tells every context
++    // that its graphs were built for the old placement (placement_epoch)
++    void ctx_register(llama_context * ctx) const;
++    void ctx_unregister(llama_context * ctx) const;
++    std::vector<llama_context *> ctx_list() const;
++    uint64_t placement_epoch() const;
++    void     placement_changed() const;
      llama_split_mode split_mode() const;
      bool no_alloc() const;
  
-@@ -1014,6 +1069,8 @@ struct llama_model {
+@@ -1014,6 +1078,8 @@ struct llama_model {
      virtual std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const = 0;
  
  protected:
@@ -14278,20 +15036,38 @@ index 000000000..e8d67bc31
 +    }
 +    return res;
 +}
+diff --git a/src/llama.cpp b/src/llama.cpp
+index e3699ea1d..53644d3ee 100644
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -384,6 +384,12 @@ static struct llama_model * llama_model_load_from_file_impl(
+         std::vector<std::string> & splits,
+         FILE * file,
+         struct llama_model_params params) {
++    // dual-buffer fork (docs/DECISIONS.md 64): the buffers of the load belong to the model
++    const char * owner_prev = ggml_backend_buffer_owner_scope("model");
++    struct owner_restore {
++        const char * prev;
++        ~owner_restore() { ggml_backend_buffer_owner_scope(prev); }
++    } owner_restore_ { owner_prev };
+     {
+         int n_sources_defined = 0;
+         if (metadata != nullptr) {
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 4224a15ae..97b8b85bf 100644
+index 4224a15ae..a7b755917 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -287,6 +287,8 @@ set_tests_properties(test-llama-context PROPERTIES
+@@ -287,6 +287,9 @@ set_tests_properties(test-llama-context PROPERTIES
  
  llama_build(test-fusion.cpp)
  
 +llama_build_and_test(test-park-state.cpp  LABEL behavior)
 +llama_build_and_test(test-park-hybrid.cpp LABEL behavior)
++llama_build_and_test(test-park-all.cpp    LABEL behavior)
  llama_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp  LABEL behavior)
  llama_build_and_test(test-jinja.cpp  LABEL behavior)
  llama_test(test-jinja  NAME test-jinja-py  ARGS -py  LABEL "python behavior")
-@@ -382,6 +384,7 @@ endif()
+@@ -382,6 +385,7 @@ endif()
  llama_build_and_test(test-mtmd-c-api.c  LABEL behavior  LINK mtmd)
  
  llama_build_and_test(test-mtmd-impl.cpp  LABEL behavior  LINK mtmd)
@@ -14552,9 +15328,339 @@ index 000000000..d8b00381a
 +    printf("test-mtmd-park: OK\n");
 +    return 0;
 +}
+diff --git a/tests/test-park-all.cpp b/tests/test-park-all.cpp
+new file mode 100644
+index 000000000..5b8391fed
+--- /dev/null
++++ b/tests/test-park-all.cpp
+@@ -0,0 +1,324 @@
++// dual-buffer fork, llama_park (docs/DECISIONS.md 64): the park handles every device buffer of the process, whatever it is for.
++// A small LFM2-type hybrid model (short-convolution layers with a recurrent state, attention layers with a K/V) is written to a
++// temporary gguf with the tokenizer of the model given with -m and loaded on the GPU with park copies. Two contexts are made on
++// it, as a target and its MTP draft context are in the server:
++//   - a park through the first one parks the second one's parts too (its K/V, its recurrent state, its compute buffers), and
++//     afterwards no buffer of the process is left on the device (the leftover check of the park finds none);
++//   - the unpark brings both back: the logits of both are the reference ones, also for a graph of the same shape as before the park;
++//   - a failed unpark (LLAMA_PARK_TEST_FAIL=reserve) leaves both parked, and the next unpark brings both back.
++// Without -m or without a GPU the test is skipped.
++
++#include "ggml.h"
++#include "ggml-backend.h"
++#include "gguf.h"
++#include "llama.h"
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++static int n_fail = 0;
++
++#define CHECK(cond, ...)                                         \
++    do {                                                         \
++        if (!(cond)) {                                           \
++            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
++            fprintf(stderr, __VA_ARGS__);                        \
++            fprintf(stderr, "\n");                               \
++            n_fail++;                                            \
++        }                                                        \
++    } while (0)
++
++static float test_val(uint32_t & s) {
++    s = s * 1664525u + 1013904223u;
++    return ((float) ((s >> 8) & 0xffff) / 65535.0f - 0.5f) * 0.2f;
++}
++
++static bool write_hybrid(const std::string & donor, const std::string & path) {
++    gguf_init_params gp = { true, nullptr };
++    gguf_context * src = gguf_init_from_file(donor.c_str(), gp);
++    if (!src) {
++        return false;
++    }
++    const int64_t tok_id = gguf_find_key(src, "tokenizer.ggml.tokens");
++    if (tok_id < 0) {
++        gguf_free(src);
++        return false;
++    }
++    const int64_t n_vocab = (int64_t) gguf_get_arr_n(src, tok_id);
++
++    const int n_embd = 512, n_ff = 1024, n_head = 8, n_layer = 6, l_cache = 3;
++    const int32_t head_kv[n_layer] = { 0, 0, 2, 0, 0, 2 }; // 0: a short-convolution layer (recurrent state)
++    const int n_head_dim = n_embd / n_head;
++
++    gguf_context * dst = gguf_init_empty();
++    gguf_set_kv(dst, src);
++    gguf_free(src);
++    gguf_set_val_str(dst, "general.architecture", "lfm2");
++    gguf_set_val_str(dst, "general.name", "test-park-all");
++    gguf_set_val_u32(dst, "lfm2.block_count", n_layer);
++    gguf_set_val_u32(dst, "lfm2.context_length", 4096);
++    gguf_set_val_u32(dst, "lfm2.embedding_length", n_embd);
++    gguf_set_val_u32(dst, "lfm2.feed_forward_length", n_ff);
++    gguf_set_val_u32(dst, "lfm2.attention.head_count", n_head);
++    gguf_set_arr_data(dst, "lfm2.attention.head_count_kv", GGUF_TYPE_INT32, head_kv, n_layer);
++    gguf_set_val_f32(dst, "lfm2.attention.layer_norm_rms_epsilon", 1e-5f);
++    gguf_set_val_f32(dst, "lfm2.rope.freq_base", 1000000.0f);
++    gguf_set_val_u32(dst, "lfm2.shortconv.l_cache", l_cache);
++    gguf_set_val_u32(dst, "lfm2.vocab_size", (uint32_t) n_vocab);
++
++    ggml_init_params ip = { (size_t) n_vocab * n_embd * 2 + (64u << 20), nullptr, false };
++    ggml_context * ctx = ggml_init(ip);
++    uint32_t seed = 1234;
++    auto add = [&](const std::string & name, ggml_type type, std::vector<int64_t> ne, float fill = NAN) {
++        ggml_tensor * t = ggml_new_tensor(ctx, type, (int) ne.size(), ne.data());
++        ggml_set_name(t, name.c_str());
++        const int64_t n = ggml_nelements(t);
++        for (int64_t i = 0; i < n; i++) {
++            const float v = std::isnan(fill) ? test_val(seed) : fill;
++            if (type == GGML_TYPE_F16) {
++                ((ggml_fp16_t *) t->data)[i] = ggml_fp32_to_fp16(v);
++            } else {
++                ((float *) t->data)[i] = v;
++            }
++        }
++        gguf_add_tensor(dst, t);
++    };
++    add("token_embd.weight", GGML_TYPE_F16, { n_embd, n_vocab });
++    add("token_embd_norm.weight", GGML_TYPE_F32, { n_embd }, 1.0f);
++    for (int il = 0; il < n_layer; il++) {
++        const std::string p = "blk." + std::to_string(il) + ".";
++        add(p + "attn_norm.weight", GGML_TYPE_F32, { n_embd }, 1.0f);
++        add(p + "ffn_norm.weight",  GGML_TYPE_F32, { n_embd }, 1.0f);
++        add(p + "ffn_gate.weight",  GGML_TYPE_F16, { n_embd, n_ff });
++        add(p + "ffn_up.weight",    GGML_TYPE_F16, { n_embd, n_ff });
++        add(p + "ffn_down.weight",  GGML_TYPE_F16, { n_ff, n_embd });
++        if (head_kv[il] == 0) {
++            add(p + "shortconv.conv.weight",     GGML_TYPE_F32, { l_cache, n_embd });
++            add(p + "shortconv.in_proj.weight",  GGML_TYPE_F16, { n_embd, 3 * n_embd });
++            add(p + "shortconv.out_proj.weight", GGML_TYPE_F16, { n_embd, n_embd });
++        } else {
++            add(p + "attn_q_norm.weight", GGML_TYPE_F32, { n_head_dim }, 1.0f);
++            add(p + "attn_k_norm.weight", GGML_TYPE_F32, { n_head_dim }, 1.0f);
++            add(p + "attn_q.weight",      GGML_TYPE_F16, { n_embd, n_embd });
++            add(p + "attn_k.weight",      GGML_TYPE_F16, { n_embd, head_kv[il] * n_head_dim });
++            add(p + "attn_v.weight",      GGML_TYPE_F16, { n_embd, head_kv[il] * n_head_dim });
++            add(p + "attn_output.weight", GGML_TYPE_F16, { n_embd, n_embd });
++        }
++    }
++    const bool ok = gguf_write_to_file(dst, path.c_str(), false);
++    gguf_free(dst);
++    ggml_free(ctx);
++    return ok;
++}
++
++// the park's log lines (the test reads what moved and what was left)
++static std::string g_log;
++static void log_cb(ggml_log_level level, const char * text, void * /*user*/) {
++    if (strstr(text, "park") || strstr(text, "leftover") || strstr(text, "context")) {
++        g_log += text;
++    }
++    static const bool verbose = getenv("TEST_PARK_VERBOSE") != nullptr;
++    if (level >= GGML_LOG_LEVEL_WARN || verbose) {
++        fputs(text, stderr);
++    }
++}
++
++static std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & s) {
++    std::vector<llama_token> res(s.size() + 8);
++    const int n = llama_tokenize(vocab, s.c_str(), (int32_t) s.size(), res.data(), (int32_t) res.size(), false, true);
++    res.resize(std::max(0, n));
++    return res;
++}
++
++static bool decode(llama_context * ctx, const std::vector<llama_token> & toks, int pos0) {
++    llama_batch b = llama_batch_init((int32_t) toks.size(), 0, 1);
++    for (size_t i = 0; i < toks.size(); i++) {
++        b.token[i]     = toks[i];
++        b.pos[i]       = pos0 + (int) i;
++        b.n_seq_id[i]  = 1;
++        b.seq_id[i][0] = 0;
++        b.logits[i]    = i + 1 == toks.size();
++    }
++    b.n_tokens = (int32_t) toks.size();
++    const bool ok = llama_decode(ctx, b) == 0;
++    llama_batch_free(b);
++    return ok;
++}
++
++static std::vector<float> last_logits(llama_context * ctx, int n_vocab) {
++    const float * l = llama_get_logits_ith(ctx, -1);
++    return l ? std::vector<float>(l, l + n_vocab) : std::vector<float>();
++}
++
++static double max_diff(const std::vector<float> & a, const std::vector<float> & b) {
++    if (a.empty() || a.size() != b.size()) {
++        return INFINITY;
++    }
++    double d = 0.0;
++    for (size_t i = 0; i < a.size(); i++) {
++        d = std::max(d, (double) std::fabs(a[i] - b[i]));
++    }
++    return d;
++}
++
++static void set_env(const char * k, const char * v) {
++#ifdef _WIN32
++    _putenv_s(k, v ? v : "");
++#else
++    if (v) {
++        setenv(k, v, 1);
++    } else {
++        unsetenv(k);
++    }
++#endif
++}
++
++// the live buffers of the process on a device (the registry of ggml-backend)
++static size_t device_bytes(ggml_backend_dev_t dev) {
++    struct acc_t {
++        ggml_backend_dev_t dev;
++        size_t bytes;
++    } acc { dev, 0 };
++    ggml_backend_buffer_visit_live([](ggml_backend_buffer_t b, void * user) {
++        auto * a = (acc_t *) user;
++        if (!ggml_backend_buffer_is_host(b) && ggml_backend_buft_get_device(ggml_backend_buffer_get_type(b)) == a->dev) {
++            a->bytes += ggml_backend_buffer_get_size(b);
++        }
++    }, &acc);
++    return acc.bytes;
++}
++
++int main(int argc, char ** argv) {
++    std::string donor;
++    for (int i = 1; i + 1 < argc; i++) {
++        if (std::strcmp(argv[i], "-m") == 0) {
++            donor = argv[i + 1];
++        }
++    }
++    if (donor.empty()) {
++        printf("test-park-all: skipped (no tokenizer model, -m)\n");
++        return 0;
++    }
++    ggml_backend_load_all();
++    ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
++    gpu = gpu ? gpu : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
++    if (!gpu) {
++        printf("test-park-all: skipped (no GPU)\n");
++        return 0;
++    }
++    const std::string path = (std::filesystem::temp_directory_path() / "test-park-all.gguf").string();
++    if (!write_hybrid(donor, path)) {
++        fprintf(stderr, "FAIL: the hybrid model was not written\n");
++        return 1;
++    }
++    llama_log_set(log_cb, nullptr);
++    llama_backend_init();
++    llama_model_params mp = llama_model_default_params();
++    mp.n_gpu_layers = 99;
++    mp.load_mode    = LLAMA_LOAD_MODE_NONE; // the park copies need the weights read, not mapped
++    mp.park         = true;
++    llama_model * model = llama_model_load_from_file(path.c_str(), mp);
++    CHECK(model != nullptr, "the hybrid model did not load");
++    if (model) {
++        llama_context_params cp = llama_context_default_params();
++        cp.n_ctx     = 4096;
++        cp.n_batch   = 128;
++        cp.n_ubatch  = 128;
++        cp.n_seq_max = 64; // the recurrent state has a row per sequence: a few MiB on the device
++        llama_context * ctx_a = llama_init_from_model(model, cp); // the target
++        cp.n_seq_max = 8;
++        llama_context * ctx_b = llama_init_from_model(model, cp); // a second context on the same model (as an MTP draft context)
++        CHECK(ctx_a && ctx_b, "no contexts");
++        const llama_vocab * vocab = llama_model_get_vocab(model);
++        const int n_vocab = llama_vocab_n_tokens(vocab);
++        const auto a  = tokenize(vocab, "The green frog sits on the old stone bridge and looks at the river below.");
++        const auto b  = tokenize(vocab, " Then it jumps into the water.");
++        const auto c  = tokenize(vocab, "A small boat drifts slowly down the river past the mill.");
++        const auto d1 = tokenize(vocab, " It");
++        const auto d2 = tokenize(vocab, " The");
++        CHECK(!a.empty() && !b.empty() && !c.empty() && d1.size() == 1 && d2.size() == 1, "no tokens");
++        if (ctx_a && ctx_b && !a.empty() && !b.empty() && !c.empty() && d1.size() == 1 && d2.size() == 1) {
++            // mode 0: on the device; 1: park and unpark (through ctx_a) between the prompts. ctx_b decodes a token of the same
++            // shape before and after, so its graph of before the park would be reused without the park of its own parts
++            struct res_t {
++                std::vector<float> a, b;
++            };
++            auto run = [&](int mode, bool fail_once) {
++                llama_memory_clear(llama_get_memory(ctx_a), true);
++                llama_memory_clear(llama_get_memory(ctx_b), true);
++                CHECK(decode(ctx_a, a, 0), "decode a (mode %d)", mode);
++                CHECK(decode(ctx_b, c, 0), "decode c (mode %d)", mode);
++                CHECK(decode(ctx_b, d1, (int) c.size()), "decode d1 (mode %d)", mode);
++                if (mode == 1) {
++                    g_log.clear();
++                    CHECK(llama_park(ctx_a, true), "park");
++                    CHECK(llama_is_parked(ctx_a) && llama_is_parked(ctx_b), "the park did not park both contexts (%d %d)",
++                        (int) llama_is_parked(ctx_a), (int) llama_is_parked(ctx_b));
++                    const size_t left = device_bytes(gpu);
++                    CHECK(left == 0, "parked, %zu bytes of buffers are left on the device", left);
++                    CHECK(g_log.find("nothing of this process is left on") != std::string::npos,
++                        "the leftover check did not report an empty device:\n%s", g_log.c_str());
++                    CHECK(g_log.find("other contexts of the model: 1") != std::string::npos, "the park line has no other context:\n%s", g_log.c_str());
++                    CHECK(g_log.find("recurrent state") != std::string::npos && g_log.find("(host memory") != std::string::npos,
++                        "the park line has no recurrent state with its times:\n%s", g_log.c_str());
++                    if (fail_once) {
++                        set_env("LLAMA_PARK_TEST_FAIL", "reserve");
++                        CHECK(!llama_park(ctx_a, false), "the unpark should fail (LLAMA_PARK_TEST_FAIL=reserve)");
++                        set_env("LLAMA_PARK_TEST_FAIL", nullptr);
++                        CHECK(llama_is_parked(ctx_a) && llama_is_parked(ctx_b), "after the failed unpark both should be parked (%d %d)",
++                            (int) llama_is_parked(ctx_a), (int) llama_is_parked(ctx_b));
++                        const size_t left2 = device_bytes(gpu);
++                        CHECK(left2 == 0, "after the failed unpark %zu bytes of buffers are on the device", left2);
++                    }
++                    CHECK(llama_park(ctx_a, false), "unpark");
++                    CHECK(!llama_is_parked(ctx_a) && !llama_is_parked(ctx_b), "the unpark did not unpark both contexts (%d %d)",
++                        (int) llama_is_parked(ctx_a), (int) llama_is_parked(ctx_b));
++                }
++                res_t r;
++                CHECK(decode(ctx_a, b, (int) a.size()), "decode b (mode %d)", mode);
++                r.a = last_logits(ctx_a, n_vocab);
++                CHECK(decode(ctx_b, d2, (int) c.size() + 1), "decode d2 (mode %d)", mode);
++                r.b = last_logits(ctx_b, n_vocab);
++                return r;
++            };
++            const size_t dev0 = device_bytes(gpu);
++            const auto ref    = run(0, false);
++            const auto round1 = run(1, false);
++            const auto round2 = run(1, true);
++            const auto again  = run(0, false);
++            const size_t dev1 = device_bytes(gpu);
++            double m = 0.0;
++            for (float v : ref.a) {
++                m = std::max(m, (double) std::fabs(v));
++            }
++            const double tol = 1e-4 * std::max(1.0, m);
++            printf("test-park-all: logits max %.3f; park and unpark: target diff %g, second context diff %g; with a failed unpark first: "
++                "%g, %g; on the device again: %g, %g; device buffers %.1f MiB before, %.1f MiB after\n", m,
++                max_diff(ref.a, round1.a), max_diff(ref.b, round1.b), max_diff(ref.a, round2.a), max_diff(ref.b, round2.b),
++                max_diff(ref.a, again.a), max_diff(ref.b, again.b), dev0 / 1048576.0, dev1 / 1048576.0);
++            CHECK(max_diff(ref.a, round1.a) <= tol, "the target's logits differ after the unpark");
++            CHECK(max_diff(ref.b, round1.b) <= tol, "the second context's logits differ after the unpark");
++            CHECK(max_diff(ref.a, round2.a) <= tol, "the target's logits differ after the failed and the good unpark");
++            CHECK(max_diff(ref.b, round2.b) <= tol, "the second context's logits differ after the failed and the good unpark");
++            CHECK(max_diff(ref.a, again.a) <= tol && max_diff(ref.b, again.b) <= tol, "the device run differs after the parks");
++            printf("%s", g_log.c_str());
++        }
++        llama_free(ctx_b);
++        llama_free(ctx_a);
++        llama_model_free(model);
++    }
++    llama_backend_free();
++    std::filesystem::remove(path);
++    if (n_fail > 0) {
++        printf("test-park-all: %d FAILED\n", n_fail);
++        return 1;
++    }
++    printf("test-park-all: OK\n");
++    return 0;
++}
 diff --git a/tests/test-park-hybrid.cpp b/tests/test-park-hybrid.cpp
 new file mode 100644
-index 000000000..e71737568
+index 000000000..4994c774c
 --- /dev/null
 +++ b/tests/test-park-hybrid.cpp
 @@ -0,0 +1,272 @@
@@ -14807,7 +15913,7 @@ index 000000000..e71737568
 +            CHECK(d_round <= 1e-4 * std::max(1.0, m), "the state did not come back with the unpark: %g", d_round);
 +            CHECK(d_parked <= 2e-2 * std::max(1.0, m), "parked (CPU) logits differ: %g", d_parked);
 +            CHECK(d_again <= 1e-4 * std::max(1.0, m), "after the park the device run differs: %g", d_again);
-+            CHECK(log1.find("and recurrent state") != std::string::npos, "the park line has no recurrent state:\n%s", log1.c_str());
++            CHECK(log1.find(", recurrent state") != std::string::npos, "the park line has no recurrent state:\n%s", log1.c_str());
 +            CHECK(log1.find("stays on the device") == std::string::npos && log1.find("stays where it is") == std::string::npos,
 +                "the recurrent state stayed on the device:\n%s", log1.c_str());
 +            // the zones lines: unparked the recurrent state is on the device (a few MiB), parked none of it
@@ -15119,14 +16225,33 @@ index 6c8dcf31c..c434ae9d1 100644
  const char * clip_patch_merge_type(const struct clip_ctx * ctx);
  
 diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
-index 990ca042c..c80518372 100644
+index 990ca042c..7b3154c4b 100644
 --- a/tools/mtmd/mtmd.cpp
 +++ b/tools/mtmd/mtmd.cpp
-@@ -1307,6 +1307,38 @@ void mtmd_free(mtmd_context * ctx) {
+@@ -1295,6 +1295,12 @@ private:
+ mtmd_context * mtmd_init_from_file(const char * mmproj_fname,
+         const struct llama_model * text_model,
+         const struct mtmd_context_params ctx_params) {
++    // dual-buffer fork (llama.cpp docs/DECISIONS.md 64): its buffers belong to the projector (the list of what a park leaves)
++    const char * owner_prev = ggml_backend_buffer_owner_scope("projector");
++    struct owner_restore {
++        const char * prev;
++        ~owner_restore() { ggml_backend_buffer_owner_scope(prev); }
++    } owner_restore_ { owner_prev };
+     try {
+         return new mtmd_context(mmproj_fname, text_model, ctx_params);
+     } catch (const std::exception & e) {
+@@ -1307,6 +1313,44 @@ void mtmd_free(mtmd_context * ctx) {
      delete ctx;
  }
  
 +int32_t mtmd_park(mtmd_context * ctx, bool park, size_t * bytes_moved) {
++    // dual-buffer fork (llama.cpp docs/DECISIONS.md 64): its buffers belong to the projector (the list of what a park leaves)
++    const char * owner_prev = ggml_backend_buffer_owner_scope("projector");
++    struct owner_restore {
++        const char * prev;
++        ~owner_restore() { ggml_backend_buffer_owner_scope(prev); }
++    } owner_restore_ { owner_prev };
 +    if (bytes_moved) {
 +        *bytes_moved = 0;
 +    }
@@ -15161,6 +16286,32 @@ index 990ca042c..c80518372 100644
  std::vector<std::vector<const mtmd_bitmap *>> mtmd_group_mergeable_bitmaps(std::vector<mtmd_internal_part> & parts, int n_merge) {
      std::vector<std::vector<const mtmd_bitmap *>> output;
      for (size_t i = 0; i < parts.size(); i++) {
+@@ -2317,6 +2361,12 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
+ }
+ 
+ int32_t mtmd_encode_chunk(mtmd_context * ctx, const mtmd_input_chunk * chunk) {
++    // dual-buffer fork (llama.cpp docs/DECISIONS.md 64): its buffers belong to the projector (the list of what a park leaves)
++    const char * owner_prev = ggml_backend_buffer_owner_scope("projector");
++    struct owner_restore {
++        const char * prev;
++        ~owner_restore() { ggml_backend_buffer_owner_scope(prev); }
++    } owner_restore_ { owner_prev };
+     // this is the non-batching version
+     try {
+         return mtmd_encode_chunk_impl(ctx, chunk, ctx->out_embd);
+@@ -2327,6 +2377,12 @@ int32_t mtmd_encode_chunk(mtmd_context * ctx, const mtmd_input_chunk * chunk) {
+ }
+ 
+ int32_t mtmd_encode(mtmd_context * ctx, const mtmd_image_tokens * image_tokens) {
++    // dual-buffer fork (llama.cpp docs/DECISIONS.md 64): its buffers belong to the projector (the list of what a park leaves)
++    const char * owner_prev = ggml_backend_buffer_owner_scope("projector");
++    struct owner_restore {
++        const char * prev;
++        ~owner_restore() { ggml_backend_buffer_owner_scope(prev); }
++    } owner_restore_ { owner_prev };
+     try {
+         return mtmd_encode_impl(ctx, image_tokens, ctx->out_embd);
+     } catch (const std::exception & e) {
 diff --git a/tools/mtmd/mtmd.h b/tools/mtmd/mtmd.h
 index 27763563c..d29130478 100644
 --- a/tools/mtmd/mtmd.h
@@ -15179,7 +16330,7 @@ index 27763563c..d29130478 100644
  // if chunk is nullptr, we assume the default case where chunk is an image chunk
  MTMD_API bool mtmd_decode_use_non_causal(const mtmd_context * ctx, const mtmd_input_chunk * chunk);
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 4596e788b..3d5b0238e 100644
+index 4596e788b..efc81c359 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -330,6 +330,7 @@ struct server_slot {
@@ -15224,7 +16375,7 @@ index 4596e788b..3d5b0238e 100644
              SRV_INF("loaded multimodal model, '%s'\n", mmproj_path.c_str());
  
              init_opt.video_params.fps_target = params_base.video_fps;
-@@ -3178,6 +3192,157 @@ private:
+@@ -3178,6 +3192,176 @@ private:
                  {
                      // do nothing
                  } break;
@@ -15323,8 +16474,27 @@ index 4596e788b..3d5b0238e 100644
 +                                                   : "the unpark failed, the model stays parked: the projector did not fit back on the device";
 +                            SRV_ERR("park: %s\n", res->message.c_str());
 +                        } else {
-+                            res->success = llama_park(ctx_tgt, to_park);
-+                            if (!res->success && !to_park) {
++                            // a draft model of its own (not an MTP head on the target's model, which parks with the target's
++                            // context): it parks with the target when it has park copies, all or nothing (llama.cpp
++                            // docs/DECISIONS.md 64); without them it stays, and the target's park lists its buffers as left
++                            llama_context * ctx_dft_own = ctx_dft && llama_get_model(ctx_dft) != model_tgt && llama_park_available(ctx_dft) ? ctx_dft : nullptr;
++                            bool dft_ok = true;
++                            if (ctx_dft_own && to_park) {
++                                dft_ok = llama_park(ctx_dft_own, true);
++                                if (!dft_ok) {
++                                    res->message = "the park failed: the draft model did not go to host memory, the model stays on the device";
++                                }
++                            }
++                            res->success = dft_ok && llama_park(ctx_tgt, to_park);
++                            if (dft_ok && !res->success && ctx_dft_own && to_park) {
++                                llama_park(ctx_dft_own, false); // the target stays on the device: the draft model goes back
++                            }
++                            if (res->success && ctx_dft_own && !to_park && !llama_park(ctx_dft_own, false)) {
++                                llama_park(ctx_tgt, true); // all or nothing: the target goes back to the host
++                                res->success = false;
++                                res->message = std::string("the unpark failed, the model stays parked: the draft model did not fit: ") + llama_move_device_error(ctx_dft_own);
++                            }
++                            if (!res->success && !to_park && res->message.empty()) {
 +                                res->message = std::string("the unpark failed, the model stays parked: ") + llama_move_device_error(ctx_tgt);
 +                            }
 +                            if (mm_mode == 1) {
@@ -15382,7 +16552,7 @@ index 4596e788b..3d5b0238e 100644
              case SERVER_TASK_TYPE_METRICS:
                  {
                      int n_processing_slots = 0;
-@@ -4341,6 +4506,7 @@ private:
+@@ -4341,6 +4525,7 @@ private:
                          metrics.add_prompt_cached(n_past);
  
                          slot.prompt.tokens.keep_first(n_past);
@@ -15390,7 +16560,7 @@ index 4596e788b..3d5b0238e 100644
  
                          // this is to signal the client that the request has started processing
                          if (slot.task->params.stream) {
-@@ -4372,6 +4538,12 @@ private:
+@@ -4372,6 +4557,12 @@ private:
  
                      slot.mem.seq_rm(slot.id, p0, -1);
  
@@ -15403,7 +16573,7 @@ index 4596e788b..3d5b0238e 100644
                      // shared prompt prefix: once it is processed, the children continue from it with their own prompt
                      bool wait_shared = false;
                      if (slot.task->n_tokens_shared > 0) {
-@@ -5858,6 +6030,63 @@ void server_routes::init_routes() {
+@@ -5858,6 +6049,63 @@ void server_routes::init_routes() {
          return res;
      };
  

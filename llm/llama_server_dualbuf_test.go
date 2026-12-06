@@ -578,13 +578,17 @@ func TestDualbufPatchParkCopyLog(t *testing.T) {
 	for _, s := range []string{
 		"MiB copied in %zu copies; layers:",
 		"copies (%zu into host memory) of %.2f-%.2f MiB",
-		"/proc/vmstat",
+		"using kv_vmstat = llama_vmstat;",
 		"zero_end = std::min(new_bytes, std::max(written, old_bytes));",
 		"MiB of new rows fresh, not zeroed",
 	} {
 		if !strings.Contains(kv, s) {
 			t.Fatalf("patch 003: the park copy log or the fresh-row growth is missing (%q)", s)
 		}
+	}
+	// the kernel's memory counters are shared with the recurrent state's park since DECISIONS 142 (llama_vmstat)
+	if !strings.Contains(patch003Hunk(t, "src/llama-memory.cpp"), "/proc/vmstat") {
+		t.Fatal("patch 003: the kernel's memory counters (/proc/vmstat) are missing")
 	}
 	if !strings.Contains(patch003Hunk(t, "ggml/src/ggml-backend.cpp"), "GGML_CPU_RESERVE_HUGEPAGE") {
 		t.Fatal("patch 003: MADV_HUGEPAGE is not opt-in")
@@ -639,11 +643,13 @@ func TestDualbufPatchMtmdPark(t *testing.T) {
 }
 
 // DECISIONS 141: a hybrid model's recurrent state parks with the K/V, the GPU backends release their runtime state at the
-// park (graph instances, pools, BLAS handles), the graph instances are limited, the hold log breaks the buffers down
+// park (graph instances, pools, BLAS handles), the hold log breaks the buffers down (the recurrent state's park goes through
+// the general buffer park since DECISIONS 142)
 func TestDualbufPatchParkRuntime(t *testing.T) {
 	for file, wants := range map[string][]string{
-		"src/llama-memory-recurrent.cpp":  {"bool llama_memory_recurrent::park_rs(bool to_park, size_t * bytes)", "ggml_backend_cpu_buffer_reserve"},
-		"src/llama-context.cpp":           {"rs->park_rs(true, &b)", "rs->park_rs(false, &b)", `"ggml_backend_release"`, "park_rebuild_log();", "not the model's (with VMM)"},
+		"src/llama-memory-recurrent.cpp":  {"bool llama_memory_recurrent::park_rs(bool to_park, size_t * bytes, llama_memory_bufs::park_stats * st)", "ctxs_bufs.park(to_park, &s)"},
+		"src/llama-memory.cpp":            {"bool llama_memory_bufs::park(bool to_park, park_stats * st)", "ggml_backend_cpu_buffer_reserve"},
+		"src/llama-context.cpp":           {"ok = rs->park_rs(to_park, &b, &ps);", `"ggml_backend_release"`, "park_rebuild_log();", "not the model's (with VMM)"},
 		"ggml/src/ggml-cuda/ggml-cuda.cu": {"static int ggml_backend_cuda_release(", `"GGML_CUDA_GRAPH_MAX_INSTANCES"`, "buf_weights_mib=", "rb_inst_us="},
 		"ggml/src/ggml-cuda/common.cuh":   {"void graph_limit(const void * keep, int64_t time_now)"},
 	} {
@@ -653,5 +659,56 @@ func TestDualbufPatchParkRuntime(t *testing.T) {
 				t.Fatalf("patch 003: %s is missing %q", file, s)
 			}
 		}
+	}
+}
+
+// DECISIONS 142: the park handles every device buffer of the runner: all contexts of the model (an MTP draft context parks with
+// its target, all or nothing), any memory buffer through the general buffer park, the parked scheduler on the host backends
+// only, and a leftover check after the park; the graph instance limit is off by default (its eviction went with the GPU page
+// fault of the hybrid model)
+func TestDualbufPatchParkWholeRunner(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-context.cpp": {
+			"bool llama_context::park_own(bool to_park, std::string & err) {",
+			"for (llama_context * c : model.ctx_list()) {",
+			"ok = others_move(err);",
+			"others_back(); // after the weights: their parked schedulers plan on the host",
+			"int llama_context::park_leftover_check(const char * when) {",
+			"nothing of this process is left on %s",
+			"still holds a buffer of this process: %s, %s, %.2f MiB",
+			"if (parked && !moe_cache) {",
+			"if (!parked && (ubatch.n_tokens < 32 || full_offload)) {",
+			"const uint64_t model_epoch = model.placement_epoch();",
+			"model.ctx_register(this);",
+			"recurrent state %.2f MiB in %.1f ms (%s %.1f, copies %.1f)",
+		},
+		"src/llama-model.cpp":       {"void llama_model::ctx_register(llama_context * ctx) const {", "placement_changed(); // every context builds its next graph again"},
+		"src/llama-memory.cpp":      {"bool llama_memory_bufs::park(bool to_park, park_stats * st) {", "ggml_backend_buffer_set_label(buf.get(), name);"},
+		"src/llama-kv-cache.cpp":    {"if (!attn_rot_bufs.park(to_host)) {"},
+		"ggml/src/ggml-backend.cpp": {"void ggml_backend_buffer_visit_live(", "const char * ggml_backend_buffer_owner_scope(const char * owner) {"},
+		"ggml/src/ggml-cuda/ggml-cuda.cu": {
+			`return env != nullptr ? std::max(0, atoi(env)) : 0;`,
+		},
+		"ggml/src/ggml-cuda/common.cuh":   {"CUDA_CHECK(cudaDeviceSynchronize());"},
+		"tools/server/server-context.cpp": {"llama_park_available(ctx_dft)"},
+		"tests/test-park-all.cpp":         {"nothing of this process is left on"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+	b, err := os.ReadFile(filepath.Join("..", "llama", "compat", "003-dual-buffer.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := string(b)
+	if i := strings.Index(header, "\ndiff --git"); i > 0 {
+		header = header[:i]
+	}
+	if !strings.Contains(header, "multimodel 1501971b5") {
+		t.Fatal("patch 003: the header does not name the fork commit 1501971b5")
 	}
 }
