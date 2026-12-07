@@ -48,6 +48,15 @@ func (db *dualbufLoad) movesInProcess() bool {
 	return db != nil && db.placement != "" && db.placement != multimodel.DeviceCPU && len(db.tiers) > 1
 }
 
+// keepsParkCopies: the load keeps pinned GPU-format host copies of its GPU weights (llama-server --park): for the
+// in-process moves, and for swap with keep_in_ram pinned.
+func (db *dualbufLoad) keepsParkCopies() bool {
+	if db == nil || db.placement == "" || db.placement == multimodel.DeviceCPU {
+		return false
+	}
+	return db.movesInProcess() || (db.cfg.SwapEnabled() && db.cfg.Swap.KeepInRAM == multimodel.KeepInRAMPinned)
+}
+
 func newDualbufManager() *multimodel.Manager {
 	m := multimodel.NewManager(multimodel.DefaultPath(envconfig.Var, envconfig.Models()), envconfig.Var)
 	// the requests waiting for their place count against the stock queue limit
@@ -383,7 +392,7 @@ func (s *Scheduler) dualbufServerConfig(req *LlmRequest, config *llm.LlamaServer
 	config.ArgOverrides = db.launch.Args
 	config.KVCacheType = db.launch.KVType
 	config.ExtraDevices = db.extraGPUs
-	if db.movesInProcess() || (db.cfg.SwapEnabled() && db.cfg.Swap.KeepInRAM == multimodel.KeepInRAMPinned && db.placement != multimodel.DeviceCPU) {
+	if db.keepsParkCopies() {
 		// in-process moves and swap: pinned GPU-format copies of the GPU weights (llama-server POST /park, /unpark)
 		config.ExtraEnv["LLAMA_ARG_PARK"] = "1"
 	}
@@ -471,6 +480,7 @@ func (s *Scheduler) dualbufRoom(req *LlmRequest, systemInfo ml.SystemInfo, gpus 
 	hostKey := dualbufHostKey(key, db.placement)
 	size := modelFileSize(req.model.modelPaths()...)
 	need := size
+	parkCopies := uint64(0)
 	if db.placement != multimodel.DeviceCPU && len(gpus) > 0 {
 		var free uint64
 		for _, g := range gpus {
@@ -480,8 +490,19 @@ func (s *Scheduler) dualbufRoom(req *LlmRequest, systemInfo ml.SystemInfo, gpus 
 		if db.eff.DualBuffer.V {
 			need *= 2
 		}
+		// the park copies: the part on the device has a pinned host copy too (DECISIONS 143; it was left out, and a first
+		// load of a parking model was planned some GiB short)
+		if db.keepsParkCopies() {
+			parkCopies = min(size, free)
+			need += parkCopies
+		}
 	}
+	estimate := need
 	need = s.dualbuf.HostEstimate(hostKey, need)
+	from := "estimate"
+	if need != estimate {
+		from = "seen at its last load"
+	}
 	ram := multimodel.PlanRAM(db.cfg, systemInfo.TotalMemory, systemInfo.FreeMemory)
 	// the runners' driver host memory the cgroup does not see (Vulkan host buffers) is used all the same; a system reading has
 	// it already (also under a ram_limit: the limit replaces the cgroup's, not the usage)
@@ -537,6 +558,11 @@ func (s *Scheduler) dualbufRoom(req *LlmRequest, systemInfo ml.SystemInfo, gpus 
 		}
 	}
 	plan := multimodel.PlanEvictions(ram, need, cands)
+	// why a load goes on without freeing (or with it): the plan's figures (DECISIONS 143)
+	slog.Info("dualbuf: RAM plan for the load", "model", dualbufModelName(req.model), "need", format.HumanBytes2(need), "need_from", from,
+		"park_copies", format.HumanBytes2(parkCopies), "reserve", format.HumanBytes2(db.cfg.RAMReserve(ram.Limit)),
+		"limit", format.HumanBytes2(ram.Limit), "used", format.HumanBytes2(ram.Used), "free", format.HumanBytes2(ram.Free()), "source", ram.Source,
+		"candidates", len(cands), "to_free", len(plan))
 	if len(plan) == 0 {
 		return false
 	}

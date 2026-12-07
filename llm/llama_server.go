@@ -49,6 +49,7 @@ import (
 	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/fs/gguf"
 	"github.com/ollama/ollama/ml"
+	"github.com/ollama/ollama/multimodel"
 )
 
 var grammarJSON = `
@@ -199,6 +200,10 @@ type llamaServerRunner struct {
 	// dual-buffer fork: the live device memory from the zones_state lines, the in-process park state
 	dualbufZones zonesLive
 	dualbufPark  dualbufParkState
+	// dual-buffer fork: who ends the process (DECISIONS 143): the kernel's memory counts at its start, and the caller
+	// in Ollama that stopped it (nil: Ollama did not)
+	dualbufMemAtStart multimodel.MemEvents
+	dualbufStoppedBy  atomic.Pointer[string]
 }
 
 type llamaServerLaunchConfig struct {
@@ -1089,10 +1094,13 @@ func (s *llamaServerRunner) startProcess() error {
 	s.doneErr = nil
 	s.loadStart = time.Now()
 	s.startLoadTracking(s.loadStart)
+	s.dualbufMemAtStart = multimodel.ReadMemEvents()
+	s.dualbufStoppedBy.Store(nil)
 
 	// Reap subprocess when it exits.
 	go func(cmd *exec.Cmd, done chan struct{}) {
 		err := cmd.Wait()
+		s.dualbufExitReport(cmd, err)
 		s.doneErr = err
 		if msg := s.lastErrMsg(); err != nil && msg != "" {
 			slog.Error("llama-server terminated", "error", err, "exit", ExitStatusFromError(err))
@@ -2776,6 +2784,7 @@ func (s *llamaServerRunner) stopProcess() error {
 			return nil
 		}
 		slog.Debug("stopping llama-server", "pid", s.Pid())
+		s.dualbufNoteStop()
 		if err := s.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}

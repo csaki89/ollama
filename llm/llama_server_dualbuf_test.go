@@ -664,8 +664,7 @@ func TestDualbufPatchParkRuntime(t *testing.T) {
 
 // DECISIONS 142: the park handles every device buffer of the runner: all contexts of the model (an MTP draft context parks with
 // its target, all or nothing), any memory buffer through the general buffer park, the parked scheduler on the host backends
-// only, and a leftover check after the park; the graph instance limit is off by default (its eviction went with the GPU page
-// fault of the hybrid model)
+// only, and a leftover check after the park (the graph instance limit is on again since DECISIONS 143)
 func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"src/llama-context.cpp": {
@@ -682,14 +681,10 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 			"model.ctx_register(this);",
 			"recurrent state %.2f MiB in %.1f ms (%s %.1f, copies %.1f)",
 		},
-		"src/llama-model.cpp":       {"void llama_model::ctx_register(llama_context * ctx) const {", "placement_changed(); // every context builds its next graph again"},
-		"src/llama-memory.cpp":      {"bool llama_memory_bufs::park(bool to_park, park_stats * st) {", "ggml_backend_buffer_set_label(buf.get(), name);"},
-		"src/llama-kv-cache.cpp":    {"if (!attn_rot_bufs.park(to_host)) {"},
-		"ggml/src/ggml-backend.cpp": {"void ggml_backend_buffer_visit_live(", "const char * ggml_backend_buffer_owner_scope(const char * owner) {"},
-		"ggml/src/ggml-cuda/ggml-cuda.cu": {
-			`return env != nullptr ? std::max(0, atoi(env)) : 0;`,
-		},
-		"ggml/src/ggml-cuda/common.cuh":   {"CUDA_CHECK(cudaDeviceSynchronize());"},
+		"src/llama-model.cpp":             {"void llama_model::ctx_register(llama_context * ctx) const {", "placement_changed(); // every context builds its next graph again"},
+		"src/llama-memory.cpp":            {"bool llama_memory_bufs::park(bool to_park, park_stats * st) {", "ggml_backend_buffer_set_label(buf.get(), name);"},
+		"src/llama-kv-cache.cpp":          {"if (!attn_rot_bufs.park(to_host)) {"},
+		"ggml/src/ggml-backend.cpp":       {"void ggml_backend_buffer_visit_live(", "const char * ggml_backend_buffer_owner_scope(const char * owner) {"},
 		"tools/server/server-context.cpp": {"llama_park_available(ctx_dft)"},
 		"tests/test-park-all.cpp":         {"nothing of this process is left on"},
 	} {
@@ -708,7 +703,23 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "multimodel 1501971b5") {
-		t.Fatal("patch 003: the header does not name the fork commit 1501971b5")
+	if !strings.Contains(header, "multimodel 62048fb11") {
+		t.Fatal("patch 003: the header does not name the fork commit 62048fb11")
+	}
+}
+
+// DECISIONS 143: the graph instance limit is on by default (256), its eviction waits for the whole device first (the page fault
+// of 09dcf19 came with the eviction without that wait; with it the A/B run on the NAS had none)
+func TestDualbufPatchGraphLimitOn(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"ggml/src/ggml-cuda/ggml-cuda.cu": {`return env != nullptr ? std::max(0, atoi(env)) : 256;`},
+		"ggml/src/ggml-cuda/common.cuh":   {"CUDA_CHECK(cudaDeviceSynchronize());", "default 256, 0: no limit"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
 	}
 }

@@ -302,9 +302,15 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 			return allDone
 		}
 
+		// dual-buffer fork: the card's own count first, no process started (DECISIONS 143)
+		dualbufRefreshFromKernel(devices, updated)
+
 		// First try to use existing runners to refresh VRAM since they're already
 		// active on GPU(s)
 		for _, runner := range runners {
+			if allDone() {
+				break
+			}
 			if runner == nil {
 				continue
 			}
@@ -355,17 +361,18 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 		if !allDone() {
 			slog.Debug("unable to refresh all GPUs with existing runners, performing bootstrap discovery")
 
-			// Bootstrapping may take longer in some cases (AMD windows), but we
-			// would rather use stale free data to get the model running sooner
-			rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-			defer cancel()
-
 			// Apply any device filters to avoid re-discovering unsupported devices
 			// and keep remapped IDs aligned.
 			devFilter := ml.GetDevicesEnv(devices)
 
-			for dir := range libDirs {
+			// dual-buffer fork: only the directories of the devices still to refresh, each with its own 3 seconds (one shared
+			// deadline left nothing to the second directory: both timed out together, DECISIONS 143)
+			for dir := range dualbufDirsToRefresh(devices, updated, libDirs) {
+				// Bootstrapping may take longer in some cases (AMD windows), but we
+				// would rather use stale free data to get the model running sooner
+				rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 				updatedDevices := bootstrapDevicesWithMetalRetry(rctx, ctx, 3*time.Second, []string{ml.LibOllamaPath, dir}, devFilter)
+				cancel()
 				for _, u := range updatedDevices {
 					for i := range devices {
 						if sameRefreshDevice(u, devices[i]) {
@@ -381,7 +388,7 @@ func GPUDevices(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.
 				}
 			}
 			if !allDone() {
-				slog.Warn("unable to refresh free memory, using old values")
+				slog.Warn("unable to refresh free memory, using old values", "devices", dualbufStaleDevices(devices, updated))
 			}
 		}
 	}
