@@ -703,8 +703,26 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "multimodel 62048fb11") {
-		t.Fatal("patch 003: the header does not name the fork commit 62048fb11")
+	if !strings.Contains(header, "dual-buffer a938bef3f") {
+		t.Fatal("patch 003: the header does not name the fork commit a938bef3f")
+	}
+}
+
+// DECISIONS 145: the cold load times are logged (only logging): per buffer (allocation, file read, set, upload wait), the
+// common init phases and the server's load_model
+func TestDualbufPatchLoadTiming(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-model-loader.cpp": {"tm.t_read_us += t_since(t0);", "tm.t_wait_us += t_since(t0);", "tm.t_set_us += t_since(t0);"},
+		"src/llama-model.cpp":        {"load timing: %-12s", "load timing: placement and tensors", "load timing: load_tensors"},
+		"common/common.cpp":          {"load timing: fit %.2f s, model %.2f s, context %.2f s, warmup %.2f s"},
+		"tools/server/server.cpp":    {"load timing: load_model"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
 	}
 }
 

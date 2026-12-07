@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp multimodel 62048fb11): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65)
+multimodel (csaki89/llama.cpp dual-buffer a938bef3f, the multimodel branch merged into it): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65); the times of a cold load are logged (per buffer: allocation, file read, repack, upload wait; fit, model, context, warmup; the server load; DECISIONS 67)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -104,10 +104,22 @@ index 51f226e96..97748754c 100644
          {"-ctk", "--cache-type-k"}, "TYPE",
          string_format(
 diff --git a/common/common.cpp b/common/common.cpp
-index a2801b82f..92953e192 100644
+index a2801b82f..cbab4a843 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -1235,6 +1235,10 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
+@@ -1151,6 +1151,11 @@ struct common_init_result::impl {
+ 
+     std::vector<common_sampler_ptr> samplers;
+     std::vector<llama_sampler_seq_config> samplers_seq_config;
++
++    // load timing (only logging): the fit runs, the model load, the context
++    int64_t t_fit_us   = 0;
++    int64_t t_model_us = 0;
++    int64_t t_ctx_us   = 0;
+ };
+ 
+ static const std::map<common_decision_type, std::string> COMMON_DECISION_TYPE_NAMES = {
+@@ -1235,6 +1240,10 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
      return info;
  }
  
@@ -118,7 +130,7 @@ index a2801b82f..92953e192 100644
  void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {
      if (!params.fit_params) {
          return;
-@@ -1264,13 +1268,98 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+@@ -1264,13 +1273,98 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
          /*.shares_model =*/ !has_draft, // an MTP context runs on the weights of the main model
      };
  
@@ -218,7 +230,60 @@ index a2801b82f..92953e192 100644
  }
  
  common_init_result::common_init_result(common_params & params, bool model_only) :
-@@ -1699,6 +1788,11 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+@@ -1278,9 +1372,13 @@ common_init_result::common_init_result(common_params & params, bool model_only)
+     auto mparams = common_model_params_to_llama(params);
+     auto cparams = common_context_params_to_llama(params);
+ 
++    int64_t t0 = ggml_time_us();
+     common_fit_apply(params, mparams, cparams);
++    pimpl->t_fit_us = ggml_time_us() - t0;
+ 
++    t0 = ggml_time_us();
+     llama_model * model = llama_model_load_from_file(params.model.path.c_str(), mparams);
++    pimpl->t_model_us = ggml_time_us() - t0;
+     if (model == NULL) {
+         return;
+     }
+@@ -1383,7 +1481,9 @@ common_init_result::common_init_result(common_params & params, bool model_only)
+         cparams.n_samplers = pimpl->samplers_seq_config.size();
+     }
+ 
++    t0 = ggml_time_us();
+     llama_context * lctx = llama_init_from_model(model, cparams);
++    pimpl->t_ctx_us = ggml_time_us() - t0;
+     if (lctx == NULL) {
+         COM_ERR("failed to create context with model '%s'\n", params.model.path.c_str());
+         return;
+@@ -1404,6 +1504,10 @@ llama_context * common_init_result::context() {
+     return pimpl->context.get();
+ }
+ 
++int64_t common_init_result::load_t_fit_us()   const { return pimpl->t_fit_us; }
++int64_t common_init_result::load_t_model_us() const { return pimpl->t_model_us; }
++int64_t common_init_result::load_t_ctx_us()   const { return pimpl->t_ctx_us; }
++
+ common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
+     if (seq_id < 0 || seq_id >= (int) pimpl->samplers.size()) {
+         return nullptr;
+@@ -1504,6 +1608,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
+         common_set_adapter_lora(lctx, params.lora_adapters);
+     }
+ 
++    const int64_t t_warmup_start_us = ggml_time_us();
+     if (params.warmup) {
+         COM_TRC("%s", "warming up the model with an empty run - please wait ... (--no-warmup to disable)\n");
+ 
+@@ -1546,6 +1651,9 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
+         // reset samplers to reset RNG state after warmup to the seeded state
+         res->reset_samplers();
+     }
++    // load timing (only logging, DECISIONS 67): the model part is broken down by the "load_tensors: load timing" lines
++    COM_INF("%s: load timing: fit %.2f s, model %.2f s, context %.2f s, warmup %.2f s\n", __func__,
++        res->load_t_fit_us() / 1e6, res->load_t_model_us() / 1e6, res->load_t_ctx_us() / 1e6, (ggml_time_us() - t_warmup_start_us) / 1e6);
+ 
+     return res;
+ }
+@@ -1699,6 +1807,11 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
      mparams.check_tensors   = params.check_tensors;
      mparams.use_extra_bufts = !params.no_extra_bufts;
      mparams.no_host         = params.no_host;
@@ -231,7 +296,7 @@ index a2801b82f..92953e192 100644
      if (params.kv_overrides.empty()) {
          mparams.kv_overrides = NULL;
 diff --git a/common/common.h b/common/common.h
-index 4005275ca..cfbbbb37b 100644
+index 4005275ca..e925ebd00 100644
 --- a/common/common.h
 +++ b/common/common.h
 @@ -590,6 +590,16 @@ struct common_params {
@@ -251,6 +316,18 @@ index 4005275ca..cfbbbb37b 100644
      bool load_mtp          = false; // load MTP/NextN layers
  
      bool single_turn       = false; // single turn chat conversation
+@@ -1003,6 +1013,11 @@ struct common_init_result {
+ 
+     std::vector<llama_adapter_lora_ptr> & lora();
+ 
++    // load timing (only logging): the fit runs, the model load and the context creation, in microseconds
++    int64_t load_t_fit_us()   const;
++    int64_t load_t_model_us() const;
++    int64_t load_t_ctx_us()   const;
++
+ private:
+     struct impl;
+     std::unique_ptr<impl> pimpl;
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
 index afb86338a..9600a59b6 100644
 --- a/ggml/include/ggml-backend.h
@@ -953,7 +1030,7 @@ index 60c4747b9..dee4a8177 100644
      }
      // Wait for GPU writes before releasing the CPU mapping and descriptor buffers.
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index bc83ea375..94ad62378 100644
+index bc83ea375..319a92ba9 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -1207,11 +1207,20 @@ const ggml_cuda_device_info & ggml_cuda_info();
@@ -1184,7 +1261,7 @@ index 90a06b97b..b3ff00c65 100644
      } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32) {
          if (can_be_transposed) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9c467ce95..ffd66456c 100644
+index 9c467ce95..0aaa11c9d 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -88,6 +88,7 @@
@@ -13242,7 +13319,7 @@ index 37d01ed11..468f5e85f 100644
  
  enum llama_memory_status {
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index d84143c91..2625be766 100644
+index d84143c91..3b29a69dd 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
 @@ -1142,8 +1142,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
@@ -13394,8 +13471,115 @@ index d84143c91..2625be766 100644
      return tensor;
  }
  
+@@ -1590,6 +1698,11 @@ bool llama_model_loader::load_all_data(
+     }
+     GGML_ASSERT(size_data != 0 && "call init_mappings() first");
+ 
++    // load timing (only logging): accumulated per buffer name, logged by load_tensors
++    const int64_t t_load_start_us = ggml_time_us();
++    load_timing & tm = load_timings[bufs.empty() || !bufs[0] ? std::string("?") : std::string(ggml_backend_buffer_name(bufs[0]))];
++    auto t_since = [](int64_t t0) { return ggml_time_us() - t0; };
++
+     std::vector<std::future<std::pair<ggml_tensor *, bool>>> validation_result;
+ 
+     // 4 staging buffers for async uploads, each sized 1MB seems to be a good default for single NVMe drives.
+@@ -1724,6 +1837,8 @@ bool llama_model_loader::load_all_data(
+ 
+         size_t n_size = ggml_nbytes(cur);
+         if (llama_ollama_compat::maybe_load_text_tensor(this, cur, weight->offs)) continue;
++        tm.bytes += n_size;
++        tm.n_tensors++;
+ 
+         const bool from_mapping = use_mmap || lazy.has(cur);
+ 
+@@ -1761,14 +1876,18 @@ bool llama_model_loader::load_all_data(
+                 mmap_used.first  = std::min(mmap_used.first,  weight->offs);
+                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
+             } else {
++                const int64_t t0 = ggml_time_us();
+                 ggml_backend_tensor_set(cur, data, 0, n_size);
++                tm.t_set_us += t_since(t0);
+             }
+         } else {
+             const auto & file = files.at(weight->idx);
+ 
+             if (ggml_backend_buffer_is_host(cur->buffer)) {
++                const int64_t t0 = ggml_time_us();
+                 file->seek(weight->offs, SEEK_SET);
+                 file->read_raw(cur->data, n_size);
++                tm.t_read_us += t_since(t0);
+                 if (check_tensors) {
+                     validation_result.emplace_back(std::async(std::launch::async, [cur, n_size] {
+                         return std::make_pair(cur, ggml_validate_row_data(cur->type, cur->data, n_size));
+@@ -1797,10 +1916,14 @@ bool llama_model_loader::load_all_data(
+                         uintptr_t ptr_dest_aligned = (reinterpret_cast<uintptr_t>(host_ptrs[buffer_idx]) + alignment - 1) & ~(alignment - 1);
+ 
+                         // Wait for previous upload to complete before reusing buffer
++                        int64_t t0 = ggml_time_us();
+                         ggml_backend_event_synchronize(events[buffer_idx]);
++                        tm.t_wait_us += t_since(t0);
+ 
+                         // Read aligned chunk from file
++                        t0 = ggml_time_us();
+                         file->read_raw_unsafe(reinterpret_cast<void *>(ptr_dest_aligned), read_size);
++                        tm.t_read_us += t_since(t0);
+ 
+                         // Calculate actual data portion (excluding alignment padding)
+                         uintptr_t ptr_data = ptr_dest_aligned;
+@@ -1818,9 +1941,11 @@ bool llama_model_loader::load_all_data(
+                         }
+ 
+                         // Async upload actual data to GPU
++                        t0 = ggml_time_us();
+                         ggml_backend_tensor_set_async(upload_backend, cur,
+                                                       reinterpret_cast<void *>(ptr_data), data_read, data_to_copy);
+                         ggml_backend_event_record(events[buffer_idx], upload_backend);
++                        tm.t_set_us += t_since(t0);
+ 
+                         data_read += data_to_copy;
+                         bytes_read += read_size;
+@@ -1843,11 +1968,15 @@ bool llama_model_loader::load_all_data(
+                         read_buf.resize(buf_size);
+                     }
+                     uint8_t * read_dst = (uint8_t *) GGML_PAD((uintptr_t) read_buf.data(), align);
++                    int64_t t0 = ggml_time_us();
+                     file->seek(aligned_offset, SEEK_SET);
+                     file->read_raw_unsafe(read_dst, read_size);
++                    tm.t_read_us += t_since(t0);
+ 
+                     const uint8_t * data = read_dst + pad;
++                    t0 = ggml_time_us();
+                     ggml_backend_tensor_set(cur, data, 0, n_size);
++                    tm.t_set_us += t_since(t0);
+                     if (check_tensors && !ggml_validate_row_data(cur->type, data, n_size)) {
+                         throw std::runtime_error(format("tensor '%s' has invalid data", ggml_get_name(cur)));
+                     }
+@@ -1859,8 +1988,14 @@ bool llama_model_loader::load_all_data(
+     }
+ 
+     // free temporary resources used for async uploads
++    {
++        const int64_t t0 = ggml_time_us();
++        for (auto * event : events) {
++            ggml_backend_event_synchronize(event);
++        }
++        tm.t_wait_us += t_since(t0);
++    }
+     for (auto * event : events) {
+-        ggml_backend_event_synchronize(event);
+         ggml_backend_event_free(event);
+     }
+     for (auto * buf : host_buffers) {
+@@ -1880,6 +2015,7 @@ bool llama_model_loader::load_all_data(
+     if (validation_failed) {
+         throw std::runtime_error("found tensors with invalid data");
+     }
++    tm.t_total_us += t_since(t_load_start_us);
+ 
+     // check if this is the last call and do final cleanup
+     if (size_done >= size_data) {
 diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
-index ed59079a4..edd688a6a 100644
+index ed59079a4..8cd35f8ee 100644
 --- a/src/llama-model-loader.h
 +++ b/src/llama-model-loader.h
 @@ -12,6 +12,7 @@
@@ -13415,7 +13599,7 @@ index ed59079a4..edd688a6a 100644
      };
  
      struct ctx_key_comparator {
-@@ -156,12 +159,50 @@ struct llama_model_loader {
+@@ -156,12 +159,63 @@ struct llama_model_loader {
              if (lhs.lazy != rhs.lazy) {
                  return lhs.lazy < rhs.lazy;
              }
@@ -13463,11 +13647,24 @@ index ed59079a4..edd688a6a 100644
 +    std::vector<std::regex> flex_ovr; // partial flex layers: GPU tensors matching these (zone 1 puts them on the CPU, e.g. MoE experts)
 +    std::vector<flex_pair> flex_pairs;
 +
++    // load timing per buffer (type) name, filled by load_all_data and logged by load_tensors (only logging, DECISIONS 67):
++    // bytes loaded, time in the file reads, in setting the data (a host copy, the repack, an upload issued), waiting for the
++    // async uploads, and the whole
++    struct load_timing {
++        size_t  bytes      = 0;
++        size_t  n_tensors  = 0;
++        int64_t t_read_us  = 0;
++        int64_t t_set_us   = 0;
++        int64_t t_wait_us  = 0;
++        int64_t t_total_us = 0;
++    };
++    std::map<std::string, load_timing> load_timings;
++
      // track tensors that had to be moved for debugging:
      size_t n_tensors_moved = 0;
      std::string first_tensor_moved_name;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 0b063e845..0bcc24156 100644
+index 0b063e845..9ef384fe5 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -26,15 +26,19 @@
@@ -13737,7 +13934,16 @@ index 0b063e845..0bcc24156 100644
      struct layer_dev {
          ggml_backend_dev_t dev;
          buft_list_t * buft_list;
-@@ -1714,8 +1918,188 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1673,6 +1877,8 @@ void llama_model_base::load_vocab(llama_model_loader & ml) {
+ }
+ 
+ bool llama_model_base::load_tensors(llama_model_loader & ml) {
++    // load timing (only logging, DECISIONS 67): the placement and tensor creation, the buffer allocations, the data
++    const int64_t t_tensors_start_us = ggml_time_us();
+     const auto & split_mode   = params.split_mode;
+     const bool use_mlock      = params.load_mode == LLAMA_LOAD_MODE_MLOCK || params.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
+     const auto & tensor_split = params.tensor_split;
+@@ -1714,8 +1920,188 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      LLAMA_LOG_INFO("%s: loading model tensors, this can take a while... (load_mode = %s)\n",
          __func__, load_mode_name);
  
@@ -13927,7 +14133,7 @@ index 0b063e845..0bcc24156 100644
      for (const auto & dev : devices) {
          buft_list_t buft_list = make_gpu_buft_list(dev.dev, split_mode, tensor_split);
          // add CPU buffer types as a fallback
-@@ -1763,6 +2147,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1763,6 +2149,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
      const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
@@ -13951,7 +14157,7 @@ index 0b063e845..0bcc24156 100644
      auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
          const bool is_swa = il < n_layer_all && hparams.is_swa(il);
          if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
-@@ -1975,10 +2376,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1975,10 +2378,34 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              (output_s || output_in_s)) {
          throw std::runtime_error("output scales require a separate output weight");
      }
@@ -13987,7 +14193,31 @@ index 0b063e845..0bcc24156 100644
          }
      }
  
-@@ -2088,6 +2513,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1997,6 +2424,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     //     across disjoint ranges of a file (see get_mapping_ranges)
+     pimpl->ctxs_bufs.reserve(ml.ctx_map.size() * ml.files.size());
+ 
++    const int64_t t_alloc_start_us = ggml_time_us();
++    std::map<std::string, std::pair<int64_t, size_t>> alloc_timings; // per buffer name: time, bytes (only logging)
+     for (auto & [ctx_key, ctx_ptr] : ml.ctx_map) {
+         ggml_backend_buffer_type_t buft = ctx_key.buft;
+         ggml_context * ctx = ctx_ptr.get();
+@@ -2054,7 +2483,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+                     t->buffer = buf; // set dummy buffer for weights so that the backend scheduler won't try to allocate them
+                 }
+             } else {
++                const int64_t t0 = ggml_time_us();
+                 buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft); // real buffer
++                if (buf) {
++                    // the buffer's own name: a pinned host buffer that fell back to pageable memory shows as CPU
++                    auto & at = alloc_timings[ggml_backend_buffer_name(buf)];
++                    at.first  += ggml_time_us() - t0;
++                    at.second += ggml_backend_buffer_get_size(buf);
++                }
+             }
+             if (buf == nullptr) {
+                 throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
+@@ -2088,6 +2524,9 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              buf_ptrs.emplace_back(buf.get());
          }
  
@@ -13997,7 +14227,46 @@ index 0b063e845..0bcc24156 100644
          pimpl->ctxs_bufs.emplace_back(std::move(ctx_ptr), std::move(bufs));
  
          ctx_bufs.emplace_back(ctx, std::move(buf_ptrs));
-@@ -2144,6 +2572,722 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2130,11 +2569,38 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     }
+ 
+     // load tensor data
++    const int64_t t_data_start_us = ggml_time_us();
+     for (auto & [ctx, bufs] : ctx_bufs) {
+         if (!ml.load_all_data(ctx, bufs, use_mlock ? &pimpl->mlock_mmaps : NULL, params.progress_callback, params.progress_callback_user_data)) {
+             return false;
+         }
+     }
++    {
++        // load timing: where the time of the weights goes, per buffer (a weight has one instance per buffer it is in, and each
++        // instance is read from the file); "set" is the copy into a host buffer, the repack (CPU_REPACK) or issuing an upload
++        const int64_t t_end_us = ggml_time_us();
++        size_t bytes_all = 0;
++        int64_t t_read_all = 0;
++        for (const auto & [name, lt] : ml.load_timings) {
++            const auto it_a = alloc_timings.find(name);
++            const double t_alloc_ms = it_a != alloc_timings.end() ? it_a->second.first / 1000.0 : 0.0;
++            LLAMA_LOG_INFO("%s: load timing: %-12s %9.2f MiB in %4zu tensors: alloc %8.1f ms, file read %8.1f ms (%.2f GiB/s), set %8.1f ms, upload wait %8.1f ms, total %8.1f ms\n",
++                __func__, name.c_str(), lt.bytes / 1048576.0, lt.n_tensors, t_alloc_ms, lt.t_read_us / 1000.0,
++                lt.t_read_us > 0 ? (lt.bytes / 1073741824.0) / (lt.t_read_us / 1e6) : 0.0,
++                lt.t_set_us / 1000.0, lt.t_wait_us / 1000.0, lt.t_total_us / 1000.0);
++            bytes_all  += lt.bytes;
++            t_read_all += lt.t_read_us;
++        }
++        for (const auto & [name, at] : alloc_timings) {
++            if (ml.load_timings.count(name) == 0) {
++                LLAMA_LOG_INFO("%s: load timing: %-12s %9.2f MiB allocated in %.1f ms, nothing loaded into it\n", __func__, name.c_str(),
++                    at.second / 1048576.0, at.first / 1000.0);
++            }
++        }
++        LLAMA_LOG_INFO("%s: load timing: placement and tensors %.1f ms, buffer allocation %.1f ms, data %.1f ms (%.2f GiB from the file, read %.1f ms)\n",
++            __func__, (t_alloc_start_us - t_tensors_start_us) / 1000.0, (t_data_start_us - t_alloc_start_us) / 1000.0,
++            (t_end_us - t_data_start_us) / 1000.0, bytes_all / 1073741824.0, t_read_all / 1000.0);
++    }
+ 
+     if (use_mmap_buffer) {
+         for (auto & mapping : ml.mappings) {
+@@ -2144,6 +2610,726 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      load_tensors_hadamard();
  
@@ -14080,6 +14349,10 @@ index 0b063e845..0bcc24156 100644
 +                }
 +            }
 +        }
++    }
++
++    if (!ml.no_alloc) {
++        LLAMA_LOG_INFO("%s: load timing: load_tensors %.1f ms in all\n", __func__, (ggml_time_us() - t_tensors_start_us) / 1000.0);
 +    }
 +
 +    return true;
@@ -14720,7 +14993,7 @@ index 0b063e845..0bcc24156 100644
      return true;
  }
  
-@@ -2783,6 +3927,15 @@ void llama_model::print_info() const {
+@@ -2783,6 +3969,15 @@ void llama_model::print_info() const {
  }
  
  ggml_backend_dev_t llama_model::dev_layer(int il) const {
@@ -14736,7 +15009,7 @@ index 0b063e845..0bcc24156 100644
      return pimpl->dev_layer.at(il).dev;
  }
  
-@@ -3525,10 +4678,17 @@ llama_model_params llama_model_default_params() {
+@@ -3525,10 +4720,17 @@ llama_model_params llama_model_default_params() {
          /*.progress_callback           =*/ nullptr,
          /*.progress_callback_user_data =*/ nullptr,
          /*.kv_overrides                =*/ nullptr,
@@ -16711,7 +16984,7 @@ index 8faae1f18..380d3dfb3 100644
      size_t n_erased;
  
 diff --git a/tools/server/server.cpp b/tools/server/server.cpp
-index 8b1d42650..76ec688b2 100644
+index 8b1d42650..092d75110 100644
 --- a/tools/server/server.cpp
 +++ b/tools/server/server.cpp
 @@ -212,6 +212,10 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
@@ -16725,10 +16998,21 @@ index 8b1d42650..76ec688b2 100644
  
      // Google Cloud Platform (Vertex AI) compat
      ctx_http.register_gcp_compat();
-@@ -680,6 +684,8 @@ static int server_run_instance(common_params & params, server_role & role, commo
+@@ -669,6 +673,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
+         });
+     }
+ 
++    const int64_t t_load_model_us = ggml_time_us();
+     if (!ctx_server.load_model(params)) {
+         clean_up();
+         ctx_http.join();
+@@ -680,6 +685,11 @@ static int server_run_instance(common_params & params, server_role & role, commo
      ctx_http.is_ready.store(true);
  
      SRV_INF("%s", "model loaded\n");
++    // load timing (only logging, DECISIONS 67): the whole model load of the server (the common load, the projector, the slots
++    // and caches); the caller's "started in" time minus this one is the process start (backends, HTTP) before it
++    SRV_INF("load timing: load_model %.2f s\n", (ggml_time_us() - t_load_model_us) / 1e6);
 +    // the driver host memory the memory cgroup does not see (Vulkan host buffers): the caller adds it to its RAM accounting
 +    SRV_INF("host memory: %.0f MiB in backend host buffers, %.0f MiB not charged to the cgroup\n", llama_backend_host_allocated() / 1048576.0, llama_backend_host_uncharged() / 1048576.0);
  

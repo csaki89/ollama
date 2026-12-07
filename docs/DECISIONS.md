@@ -184,3 +184,57 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 ## Egyetlen fejlesztési ág (a `multimodel` beolvasztása)
 
 144. **A `multimodel` a `dual-buffer-0.40.16`-ba olvadt, mindkét forkban egyetlen fejlesztési ág marad.** (a) **Felmérés:** az Ollama-fork `dual-buffer-0.40.16` ágán (`518ed5ba0`, a `multimodel` leágazási pontja) a leágazás óta nem készült commit, a `multimodel` 91 committal járt előtte. A llama.cpp-fork `dual-buffer` ágán (`67df96219`) szintén nincs a `multimodel`-ben hiányzó commit (a `multimodel` 44 committal előrébb). Mindkét ág ezért merge nélkül, előretekeréssel került a `multimodel` fejére (Ollama: `af4eb64bb`, llama.cpp: `62048fb11`), force-push nem kellett, összeolvasztani való változás nem volt. A régi `dual-buffer` ág (v0.40.2) a `dual-buffer-0.40.16` őse, változatlan marad. (b) **Az ágak új rendje:** a fejlesztés az Ollama-forkban a `dual-buffer-0.40.16`, a llama.cpp-forkban a `dual-buffer` ágon folyik (az ottani `docs/DECISIONS.md` 66). A patch 003 forrása a llama.cpp `dual-buffer` ága; a fejlécében a korábbi `multimodel <hash>` hivatkozás commit-hash, ezért érvényes marad. Mindkét `multimodel` ág törlés nélkül a beolvasztáskori commiton marad, amíg a felhasználó nem szól; azon nem folyik fejlesztés. A `main` és a `master` tiszta marad. (c) **CI:** a `multimodel-ci` (Go vet, `-race` tesztek, Windows `ollama.exe`) és a `dualbuf-image` (ROCm + Vulkan image, füstpróbával) a `dual-buffer-0.40.16` push-ára indul; a `multimodel-ci` neve megmarad, hogy a futások egy helyen legyenek. A `dualbuf-image` minden buildje `rocm-vulkan` (a `mesa-vulkan-drivers`-szel), a Vulkan-füstpróba minden buildnél fut. A `multimodel` ág saját (régebbi) workflow-példánya csak akkor indulna, ha azt az ágat valaki pusholná. A llama.cpp-forknak nincs saját workflow-ja (a `.github` az upstreamé), a változásait a patch 003-on át ez a CI fordítja és teszteli. (d) **Címkék:** a fix `<verzió>-dualbuf-<commit>` címkék maradnak. A `dual-buffer-0.40.16` buildje két mozgó címkét ír: `:dual-buffer-0.40.16`-ot és, az átállás végéig, `:multimodel`-t is (ugyanaz a build, így a `:multimodel`-re épülő compose és a NAS-tesztek az új buildet kapják). Az átállás után a `:multimodel` sor a workflow-ból kivehető, a címke akkor az utolsó közös buildnél marad. Az „összevetés az előző builddel” lépés a `:dual-buffer-0.40.16` előző digestjéhez hasonlít, az első összevont buildnél tehát a régi, csak ROCm-es buildhez (a Vulkan-fájlok újként jelennek meg). (e) **Ki használta a régi címkét:** a `docker-compose.yaml` (a `dual-buffer-0.40.16` példány, a többmodelles példány referenciája a NAS-tesztekben) a `:dual-buffer-0.40.16` mozgó címkére mutatott, amelyen eddig a `0.40.16-dualbuf-518ed5b` build volt. Az összevonás után ez a címke a többmodelles kódot hordozza (Vulkan is, és a közös modellmappából a `dualbuf.yaml`-t is beolvassa), egy kézi pull tehát csendben lecserélné a referenciát. Ezért a `docker-compose.yaml` most a fix `0.40.16-dualbuf-518ed5b` címkére mutat, a viselkedése nem változik. A `:latest`-et a workflow a 49. óta nem írja. Más fájl a repóban a `:dual-buffer-0.40.16` címkét nem használja; a régi `:dual-buffer` (v0.40.2) címkét semmi.
+
+## A súlyok példányai a RAM-ban, a prompt-cache és a hideg betöltés ideje (felmérés)
+
+145. **Felmérés: miért foglal egy modell a mérete kb. 1,7-szeresét a RAM-ban, mennyi ebből szükséges, és mire megy el a hideg betöltés ideje; a viselkedés nem változik, csak a naplózás új.** A részletek és a számok: `docs/MEMORY-COPIES.md`.
+
+(a) **A példányok:**
+- Minden súlynak pontosan egy eredeti formátumú host-példánya van (rögzített `ROCm_Host` vagy lapozható `CPU`). Erre jön a repackelt példány a 3. zóna és a 2. zóna repackelhető súlyaiból, valamint a GPU-n lévők VRAM-példánya.
+- A napló puffersorai és a forrás (`buft_for_tensor`) szerint a coderen 30,6 GiB a host-memória (1,73×), a gpt-oss-on 19,0 GiB (1,48×). Ez egyezik a mért Shmem + Anon értékkel: a rögzített ROCm-memória `Shmem`-ként látszik.
+- Rövid kontextusnál a 2. zóna súlyai háromszor léteznek: VRAM, rögzített, repackelt.
+
+(b) **Redundáns a tipikus (aktív, rövid kontextusú) állapotban:**
+- A 2. zóna ikre és host-másolata, valamint az 1. zóna park-másolata.
+- A coderen 14,9 GiB, a gpt-oss-on 11,6 GiB.
+- Nem redundáns a 3. zóna két példánya: rögzített az op offloadhoz, repackelt a CPU-s generáláshoz.
+
+(c) **Javaslatok (nincs megvalósítva):**
+- **A:** a 2. zóna repackelt ikre igény szerint, a rögzített példányból, ahogy a demote teszi.
+  - Nyereség: coder 6,2 GiB, gpt-oss 3,0 GiB.
+  - Ár: a levétel ideje a repackkel nő, közben a CPU a rögzített példányból számol.
+- **B:** a GPU-formátumú rögzített másolatok csak parkoláskor vagy levételkor, a VRAM-ból letöltve.
+  - Nyereség: az aktív modellen coder 7,1 GiB, gpt-oss 8,6 GiB.
+  - Ár: a park ideje a letöltéssel és a rögzített foglalással nő, és a parkhoz akkor kell RAM, amikor helyet kérnek. Ez csak mindent vagy semmit módon, előzetes foglalással mehet.
+- **C:** a 3. zóna egyik példánya csak GPU-oldali visszarendezéssel hagyható el. Ez nem kis munka.
+
+(d) **A prompt-cache:**
+- A llama-server alapból futónként 8192 MiB RAM-os prompt-cache-t tart (a coderen 96 KiB/token, kb. 85k token).
+- A RAM-terv ezt nem számolja: a `need` a súlyokból jön, a jelöltek mérete becslés. A futók mostani cache-e a `used`-ban benne van, a növekedése nincs.
+- Az eltérés futónként legfeljebb kb. 8 GiB, négy modellnél kb. 32 GiB.
+- Minden új feladat előtt a tétlen slot a cache-be mentődik. Az mt29-ben ez 26,8k tokennél kérésenként 1,35–1,39 s volt.
+- Javaslat: `--cache-ram` a configból, és a RAM-tervben `min(cache_ram, n_ctx × bájt/token)`.
+
+(e) **A hideg betöltés:**
+- A meglévő naplóból a coder llama-servere 49,1 s alatt indult. Ebből a két fit 4,7 s (a gpt-oss-on 8,3 s), a többi nem volt szétbontható.
+- A forrásból látszik, hogy minden példányt külön olvas a fájlból: a coderen kb. 38,6 GiB-ot.
+- A repack tenzoronként egy szálon megy, a laptopon kb. 0,9 GiB/s.
+
+(f) **Új naplósorok:**
+- A llama.cpp-forkban (`a938bef3f`, ottani DECISIONS 67): `load_tensors: load timing:` pufferenként (foglalás, olvasás, `set`, feltöltés-várakozás), összesítő, `common_init_from_params: load timing:` (fit, model, context, warmup), `load timing: load_model`.
+- Az Ollamában: `dualbuf: load timing` (`since_request`, `before_load`, `load`), csak `dualbuf.yaml` mellett, így config nélkül a napló a gyári marad.
+- A patch 003 a fork `a938bef3f`-ből. A b12177-en a 001 → 003 → 004 tisztán alkalmazható.
+
+(g) **Gyorsítási lehetőségek (nincs megvalósítva):** egyszeri olvasás és a többi példány memóriából; párhuzamos repack; a rögzített foglalás átfedése az olvasással; nagyobb átmeneti pufferek; a fit eredményének megőrzése. Az árak a dokumentumban vannak.
+
+(h) **Változatlan:**
+- A park, az unpark, a move és a demote mindent vagy semmit módon megy.
+- A K/V és a rekurrens állapot megmarad.
+- A park után a runtime-on kívül semmi nem marad a kártyán.
+- Minden K/V helyben nő, nincs másolásos növelés és csendes visszaesés.
+- A runlist nem lesz túlfoglalt.
+
+(i) **Tesztek:**
+- `TestDualbufLoadTiming` (a sor config mellett megjelenik, config nélkül és Load-idő nélkül nem).
+- `TestDualbufPatchLoadTiming` (a mérősorok a patchben).
+- A fejléc-teszt a fork `a938bef3f`-t várja.

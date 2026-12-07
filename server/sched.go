@@ -67,6 +67,9 @@ type LlmRequest struct {
 	dualbufDeferred  bool
 	dualbufWaitFor   *runnerRef
 	dualbufAnyDevice bool // it waits for an idle model anywhere (OLLAMA_MAX_LOADED_MODELS)
+	// dual-buffer fork: when the request came and when its runner's Load began (only the load timing log, DECISIONS 145)
+	dualbufArrived   time.Time
+	dualbufLoadStart time.Time
 }
 
 type Scheduler struct {
@@ -241,6 +244,7 @@ func (s *Scheduler) getRunner(c context.Context, m *Model, opts api.Options, ses
 	}
 
 	req := &LlmRequest{
+		dualbufArrived:  time.Now(),
 		ctx:             c,
 		model:           m,
 		opts:            opts,
@@ -735,6 +739,7 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 			"overhead", format.HumanBytes2(envconfig.GpuOverhead()))
 	}
 
+	req.dualbufLoadStart = time.Now()
 	gpuIDs, err := llama.Load(req.ctx, systemInfo, loadGpus, requireFull)
 	if err != nil {
 		if errors.Is(err, llm.ErrLoadRequiredFull) {
@@ -863,6 +868,7 @@ iGPUScan:
 		}
 		runner.refCount++
 		runner.loading = false
+		s.dualbufLoadTiming(req)
 		s.dualbufAfterLoad(runner)
 		go func() {
 			<-req.ctx.Done()
