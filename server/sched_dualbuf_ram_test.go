@@ -15,6 +15,8 @@ import (
 func TestDualbufRoomCountsParkCopies(t *testing.T) {
 	const gib = uint64(1) << 30
 	s := dualbufTestScheduler(t, `
+default:
+  keep_alive: 5m
 devices:
   gpu0: { backend: rocm, match: "aa:00.0", max_running: 1 }
   cpu:  { backend: cpu, max_running: 1, reserve_mib: 0 }
