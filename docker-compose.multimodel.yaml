@@ -1,11 +1,12 @@
-# Docker compose app for the multimodel branch (Ollama 0.40.16 + dual-buffer + the multi-model rules of
+# Docker compose app for the dual-buffer-0.40.16 branch with the multi-model work (merged from multimodel, Ollama 0.40.16 + dual-buffer + the multi-model rules of
 # /models/dualbuf.yaml, ROCm + Vulkan). A test instance next to the others.
 #
 # Set in an .env file next to this one (or in the environment): OLLAMA_PORT, MODELS_DIR, RENDER_NODE_ROCM,
 # RENDER_NODE_VULKAN (the render nodes of the cards: `ls -l /dev/dri/by-path`), CPU_LIMIT, MEMORY_LIMIT.
 #
-# - Image: the moving tag :multimodel (every "dualbuf-image" build of the multimodel branch overwrites it; the
-#   workflow also prints a fixed <version>-dualbuf-<commit> tag). Pull by hand for a newer build, then restart.
+# - Image: the moving tag :multimodel. Every "dualbuf-image" build of dual-buffer-0.40.16 overwrites it, together with
+#   :dual-buffer-0.40.16 (the same image, until the switch is done, DECISIONS 144); the workflow also prints a fixed
+#   <version>-dualbuf-<commit> tag. Pull by hand for a newer build, then restart.
 # - The config: $MODELS_DIR/dualbuf.yaml (example: docs/dualbuf.example.yaml). Only this image reads it.
 #   Fill the devices section from the log line "dualbuf devices" / "inference compute" (PCI address or name).
 # - The other Ollama instances share the model directory: run one of them at a time on the GPU (docs/NAS-TESTS.md).

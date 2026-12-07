@@ -1,11 +1,12 @@
-# Fork-only workflow (multimodel branch): Go vet/tests of the packages the multi-model work touches (the
+# Fork-only workflow (dual-buffer-0.40.16, the only development branch; the multi-model work merged into it, DECISIONS
+# 144; the name stays so the run history stays in one place): Go vet/tests of the packages the multi-model work touches (the
 # server package needs cgo, which the Windows laptop does not have), and a Windows ollama.exe for the laptop
 # tests (downloaded as an artifact, run with the locally built llama-server).
 name: multimodel-ci
 
 on:
   push:
-    branches: [multimodel]
+    branches: [dual-buffer-0.40.16]
   workflow_dispatch:
 
 concurrency:

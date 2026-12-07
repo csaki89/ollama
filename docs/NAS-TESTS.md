@@ -1,6 +1,6 @@
 # NAS-tesztek: többmodelles működés (multimodel branch)
 
-Sorrendben futtasd; minden pontnál: mit, hogyan, mit várunk. Az image: `ghcr.io/csaki89/ollama-dualbuf:multimodel` (a fix címkét a `dualbuf-image` workflow „Compute tags” lépése írja ki). A compose: `docker-compose.multimodel.yaml` (port **<PORT_MULTIMODEL>**). Mérés közben a többi Ollama-példány ne tartson modellt a GPU-n (`keep_alive: 0`), mert közös a VRAM és a modellmappa.
+Sorrendben futtasd; minden pontnál: mit, hogyan, mit várunk. Az image: `ghcr.io/csaki89/ollama-dualbuf:multimodel` (a fix címkét a `dualbuf-image` workflow „Compute tags” lépése írja ki; a `multimodel` ág a `dual-buffer-0.40.16`-ba olvadt, ennek buildje a `:multimodel` és a `:dual-buffer-0.40.16` címkét is felülírja, DECISIONS 144). A `dual-buffer-0.40.16` példány (`docker-compose.yaml`) a beolvasztás előtti `0.40.16-dualbuf-518ed5b` buildre van rögzítve, ez marad a referencia. A compose: `docker-compose.multimodel.yaml` (port **<PORT_MULTIMODEL>**). Mérés közben a többi Ollama-példány ne tartson modellt a GPU-n (`keep_alive: 0`), mert közös a VRAM és a modellmappa.
 
 Rövidítések: `H=http://<nas>:<PORT_MULTIMODEL>`, `L='docker logs ollama-multimodel 2>&1'`.
 

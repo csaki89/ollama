@@ -30,7 +30,7 @@ A különbség tehát: nyilvánosnál nincs titok a NAS-on és nincs lejárat; p
 ## Hogyan kell a NAS-on elindítani
 1. Push az origin-re (kifejezett kérésre), az Actions lefut; a `Compute tags` lépés kiírja a címkét (`0.40.2-dualbuf-<commit>`).
 2. Láthatóság beállítása vagy `docker login` (lásd fent).
-3. A `docker-compose.yaml` az ág mozgó címkéjét tartalmazza (`dual-buffer-0.40.16`); újabb buildnél az appban kézzel kell pullt és újraindítást kérni (lásd a v0.40.16-os ellenőrzőlista 1. pontját).
+3. A `docker-compose.yaml` a `multimodel` beolvasztása előtti utolsó buildre van rögzítve (`0.40.16-dualbuf-518ed5b`, ez a többmodelles példány referenciája). A `:dual-buffer-0.40.16` mozgó címke azóta az összevont kódot hordozza (ugyanaz a build, mint a `:multimodel`), ehhez a `docker-compose.multimodel.yaml` való (DECISIONS 144). Újabb buildnél az appban kézzel kell pullt és újraindítást kérni (lásd a v0.40.16-os ellenőrzőlista 1. pontját).
 4. A NAS app-felületén egyéni app YAML-ból, a fájl tartalmával. A teszt a **<PORT_DUALBUF>**-es porton fut a mostani (<PORT_PROD>) mellett, ugyanazt a `<MODELS_DIR>` mappát használja.
 5. Ellenőrzés: `docker logs ollama-dualbuf` (az `OLLAMA_DEBUG=1`-gyel bővebb) → `using llama-server for model`, `load_tensors: dual-buffer: N weights also stored in ROCm_Host (X MiB)`, `ROCm0 model buffer`, `CPU_REPACK model buffer`, `ROCm_Host model buffer`, és a `load_mode = none`. Ha `dual-buffer ... disabling it` figyelmeztetést látsz, az ok a sorban van (mmap, `--no-repack` vagy nincs host-puffer).
 
@@ -124,6 +124,8 @@ docker run --rm --device /dev/kfd --device /dev/dri/<RENDER_NODE> --group-add vi
 Szűkítés: `-e SYNCS="barrier both" -e CASES="a c" -e RUNS=5 -e WAIT_MS=1`.
 
 ## Ellenőrzés a NAS-on: v0.40.16 (`dual-buffer-0.40.16`)
+
+(A `multimodel` beolvasztása óta, DECISIONS 144, a `:dual-buffer-0.40.16` címke az összevont kódot hordozza, a `docker-compose.yaml` pedig a `0.40.16-dualbuf-518ed5b` fix címkére mutat. Az alábbi lista ennek a buildnek az ellenőrzése volt.)
 Zárójelben: melyik bizonytalan döntést ellenőrzi (DECISIONS 48 a–d). Visszaállás: a compose `image:` sorában `ghcr.io/csaki89/ollama-dualbuf:0.40.2-dualbuf-11359f1`, majd pull és újraindítás.
 1. **Az image frissítése (minden új buildnél kézzel):** a NAS app-felületén az app szerkesztése, a YAML-ban az új `docker-compose.yaml` (image: `ghcr.io/csaki89/ollama-dualbuf:dual-buffer-0.40.16`). A mozgó címkét a a NAS/Docker magától nem húzza újra (az alap pull-szabály csak hiányzó image-et húz), ezért az appnál kérj kézzel pullt (Apps → az app → „Pull Images”/Update, vagy a NAS shellben `docker pull ghcr.io/csaki89/ollama-dualbuf:dual-buffer-0.40.16`), utána indítsd újra az appot (Stop → Start). Ellenőrzés: `docker exec ollama-dualbuf ollama --version` → `0.40.16`; `docker image inspect ghcr.io/csaki89/ollama-dualbuf:dual-buffer-0.40.16 --format '{{index .RepoDigests 0}} {{index .Config.Labels "org.opencontainers.image.version"}}'` a workflow által kiírt fix címkét mutatja.
 2. **Indul a mostani beállításokkal:** `docker logs ollama-dualbuf 2>&1 | grep -iE "gfx|rocm|error"`: a ROCm-eszköz látszik (gfx1030 a `HSA_OVERRIDE_GFX_VERSION=10.3.0`-val), a healthcheck `healthy`.

@@ -7,10 +7,10 @@ See `AGENTS.md` for the shared agent instructions for this repository.
 ## Szabályok
 - Soha ne nyiss pull requestet, issue-t vagy kommentet, és ne tölts fel semmit az ollama/ollama repóba. Az `upstream` remote csak frissítések lehúzására való (a push URL `DISABLED`).
 - A gh alapértelmezett repója a saját fork (csaki89/ollama).
-- A munka a `dual-buffer` branchben folyik (a `v0.40.2` tagből indult), a `main` tiszta marad. A v0.40.16-ra frissítés a `dual-buffer-0.40.16` branchen (merge, DECISIONS 41-48).
+- A munka a `dual-buffer` branchben folyik (a `v0.40.2` tagből indult), a `main` tiszta marad. A v0.40.16-ra frissítés a `dual-buffer-0.40.16` branchen (merge, DECISIONS 41-48). A fejlesztés egyetlen ága a `dual-buffer-0.40.16`: a `multimodel` ág beleolvadt (fast-forward, DECISIONS 144), azon nem folyik fejlesztés, és törlés nélkül marad, amíg a felhasználó nem szól. A llama.cpp forkban ugyanígy a `dual-buffer` az egyetlen ág (a `multimodel` beleolvadt, ottani DECISIONS 66).
 - A dual-buffer branchen a commitok előre jóvá vannak hagyva, nem kell egyenként rákérdezni. A commit üzenetet te írod: rövid, és tartalmazza: `Assisted-by: Claude`.
 - Push az originre (csaki89/ollama) csak kifejezett kérésre.
-- A `../llama-dualbuf` repó (csaki89/llama.cpp, saját fork; a munka a `multimodel` branchen) módosítható: commit és push csak az originre (csaki89/llama.cpp), force-push nélkül. A változás a `llama/compat/003-dual-buffer.patch`-be is átkerül. Az upstream (ggml-org/llama.cpp) repóba semmi nem kerülhet (a push URL `DISABLED`).
+- A `../llama-dualbuf` repó (csaki89/llama.cpp, saját fork; a munka a `dual-buffer` branchen) módosítható: commit és push csak az originre (csaki89/llama.cpp), force-push nélkül. A változás a `llama/compat/003-dual-buffer.patch`-be is átkerül. Az upstream (ggml-org/llama.cpp) repóba semmi nem kerülhet (a push URL `DISABLED`).
 - Semmit ne telepíts kérés nélkül (sem rendszerszinten, sem csomagkezelővel). A hiányzó eszközöket sorold fel, és kérdezz.
 
 ## Viszony az AGENTS.md-hez és a CONTRIBUTING.md-hez

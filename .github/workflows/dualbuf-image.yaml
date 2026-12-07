@@ -2,14 +2,15 @@
 # (llama/compat/003-dual-buffer.patch) and pushes it to ghcr.io/<owner>/ollama-dualbuf.
 #
 # Fork-only file: the upstream workflows (release.yaml, test*.yaml, latest.yaml) only react to
-# v* tags, pull requests and releases, so a push to the dual-buffer branch never starts them.
+# v* tags, pull requests and releases, so a push to the fork's branch never starts them.
 name: dualbuf-image
 
 on:
   push:
-    # dual-buffer-0.40.16: the update to Ollama v0.40.16 (llama.cpp b12177), built before it replaces dual-buffer
-    # multimodel: the multi-model work (ROCm + Vulkan image), its own moving tag :multimodel
-    branches: [dual-buffer, dual-buffer-0.40.16, multimodel]
+    # dual-buffer-0.40.16: the only development branch (Ollama v0.40.16, llama.cpp b12177, the multi-model work merged
+    # into it, DECISIONS 144); ROCm + Vulkan image. The multimodel branch is frozen: its own (older) copy of this file
+    # still builds it if it is ever pushed
+    branches: [dual-buffer-0.40.16]
   workflow_dispatch:
     inputs:
       cold:
@@ -71,7 +72,12 @@ jobs:
           # moving tag per branch (the last build of the branch overwrites it); a docker tag is [A-Za-z0-9_.-], at most 128
           branch="$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-128)"
           echo "branch_tag=$branch" >> "$GITHUB_OUTPUT"
-          echo "Image tags: $ver-dualbuf-$sha (fixed), $branch (moving)"
+          # until the switch from the multimodel branch is done (DECISIONS 144) its moving tag :multimodel follows the
+          # build of dual-buffer-0.40.16 too, so a compose or a test on :multimodel gets the same image
+          also=""
+          if [ "$GITHUB_REF_NAME" = dual-buffer-0.40.16 ]; then also=multimodel; fi
+          echo "also_tag=$also" >> "$GITHUB_OUTPUT"
+          echo "Image tags: $ver-dualbuf-$sha (fixed), $branch${also:+ and $also} (moving)"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -119,8 +125,8 @@ jobs:
           push: true
           provenance: false
           build-args: |
-            FLAVOR=${{ github.ref_name == 'multimodel' && 'rocm-vulkan' || 'rocm' }}
-            EXTRA_APT_PACKAGES=${{ github.ref_name == 'multimodel' && 'mesa-vulkan-drivers' || '' }}
+            FLAVOR=rocm-vulkan
+            EXTRA_APT_PACKAGES=mesa-vulkan-drivers
             LLAMA_SERVER_VULKAN_TARGETS=ggml-vulkan
             GOFLAGS=${{ steps.meta.outputs.GOFLAGS }}
             LLAMA_SERVER_ROCM_CMAKE_ARGS=-DAMDGPU_TARGETS=${{ env.GPU_ARCH }}
@@ -136,11 +142,12 @@ jobs:
           tags: |
             ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
             ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.branch_tag }}
+            ${{ steps.meta.outputs.also_tag && format('{0}:{1}', steps.meta.outputs.image, steps.meta.outputs.also_tag) || '' }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
-            org.opencontainers.image.description=Ollama ${{ steps.meta.outputs.version }} ROCm (${{ env.GPU_ARCH }}) with llama.cpp dual-buffer
+            org.opencontainers.image.description=Ollama ${{ steps.meta.outputs.version }} ROCm (${{ env.GPU_ARCH }}) + Vulkan with llama.cpp dual-buffer
 
       - name: Smoke test
         run: |
@@ -148,9 +155,7 @@ jobs:
           docker pull "$img"
           docker image inspect "$img" --format 'size: {{.Size}} bytes'
           docker run --rm --entrypoint /bin/ollama "$img" --version
-          if [ "${{ github.ref_name }}" = multimodel ]; then
-            docker run --rm --entrypoint /bin/sh "$img" -c 'set -e; ls -la /usr/lib/ollama/vulkan; test -f /usr/lib/ollama/vulkan/libggml-vulkan.so; ls /usr/share/vulkan/icd.d/; ls /usr/share/vulkan/icd.d/radeon_icd*.json; test ! -e /usr/lib/ollama/rocm_v7_2; test ! -e /usr/lib/ollama/rocm_v10/libollama-hide-dri.so; test -f /usr/lib/ollama/rocm_v10/libggml-hip.so'
-          fi
+          docker run --rm --entrypoint /bin/sh "$img" -c 'set -e; ls -la /usr/lib/ollama/vulkan; test -f /usr/lib/ollama/vulkan/libggml-vulkan.so; ls /usr/share/vulkan/icd.d/; ls /usr/share/vulkan/icd.d/radeon_icd*.json; test ! -e /usr/lib/ollama/rocm_v7_2; test ! -e /usr/lib/ollama/rocm_v10/libollama-hide-dri.so; test -f /usr/lib/ollama/rocm_v10/libggml-hip.so'
           docker run --rm --entrypoint /bin/sh "$img" -c '
             echo "== /usr/lib/ollama (sizes)"; du -sh /usr/lib/ollama /usr/lib/ollama/*/
             for d in /usr/lib/ollama/rocm*; do
