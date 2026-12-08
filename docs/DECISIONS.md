@@ -278,3 +278,31 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - A 2. lépésnél „model parked in process”, és nincs új „dualbuf effective settings” sor és nincs „disabling multimodal projector offload”.
 - A 3. lépésnél „model unparked”, kb. 1 s.
 - A WARN nem jelenik meg.
+
+147. **A MoE-expertek használatának naplózása (felmérés, csak naplózás).**
+
+(a) **Kérés:** a felmérés 6. pontja. Rétegenként és expertenként mérni, hányszor választja a router az egyes experteket generálás és prompt-feldolgozás közben, és a kérés végén összesíteni, mekkora rész esik a leggyakoribb 10/20/30% expertre. Leírni, mi kellene a rétegen belüli meleg/hideg megosztáshoz, és mennyit hozna.
+
+(b) **Változás:** patch 003 a fork `cbe12f30e` commitjából (fork DECISIONS 68).
+- `LLAMA_MOE_STATS=1` mellett a MoE-modellek fő kontextusa az eval callbackben minden réteg `ffn_moe_topk-<il>` tenzorát kéri és megszámolja.
+- A kérés végén (`print_timings`) a szerver `llama_moe_stats_report`-tal kiírja és nullázza: fázisonként és rétegenként egy sor az expertenkénti számokkal, és egy összesítő a top 10/20/30% részével, valamint a második kérés óta a mintán kívüli találattal.
+- **Kikapcsolva** (ez az alap) nincs callback, semmi sem változik.
+- Az Ollama Go-kódja nem változott: a runner a teljes környezetet örökli (`cmd.Env = os.Environ()`), így a konténer környezetében megadott `LLAMA_MOE_STATS=1` eljut a llama-serverig. A compose-fájl változatlan.
+
+(c) **Az elemzés és a terv:** `docs/MEMORY-COPIES.md` 6. pont.
+- A modellek expertméretei és a becslés képlete: a CPU-rész (1 − b)-ről (1 − H(b))-re csökken, ahol b a VRAM-ban lévő expert-rész, H(b) pedig a mért mintán kívüli találat.
+- A két út:
+  - az upstream MoE-cache (`--moe-cache-mib`), amely már benne van a b12177-ben, de az Ollama nem adja át, és a fork zónaterve nem számol vele;
+  - egy betöltéskor választott, rögzített meleg halmaz: az expertek permutálása a router soraival együtt, az expert-tenzorok kettévágása, `mul_mat_id` a nem helyi azonosítók kihagyásával, párhuzamos GPU/CPU ág.
+- A döntési szabály a NAS-naplóból.
+
+(d) **Ellenőrzés helyben:**
+- `test-moe-stats` és `test-park-state` zöld, a llama-server forrása (`server-context.cpp`) lefordul.
+- Egy kis MoE-modellen (granite-3.1-1b-a400m, CPU-build) a sorok megjelennek, és a mohó dekódolás tokenjei bekapcsolva és kikapcsolva azonosak.
+- A Vulkan-ellenőrzés (ugyanez a laptop iGPU-ján) nem futott le: a rendszer memóriahiány miatt leállította. A callback minden backendről ugyanúgy olvas (`ggml_backend_tensor_get`); a GPU-s út az image-ben és a NAS-on látszik először.
+- `TestDualbufPatchMoEStats`: a patch 003 tartalmazza a kapcsolót, a callback továbbadását, a riportot és az API-t.
+
+(e) **Mérendő a NAS-on** (a NAS-tesztet nem ez a munka írja): egy munkamenet a konténer környezetében `LLAMA_MOE_STATS=1`-gyel, több különböző kéréssel a qwen3-coder:30b-n és a gpt-oss:20b-n.
+- `grep "moe_stats: .*summary"`: a prompt és a generálás top 10/20/30% átlaga, és főleg az `on the top 10/20/30% of the run before it`.
+- A rétegsorokból bármely b-re kiszámolható a H(b).
+- Bekapcsolva a sebesség nem jellemző, a callback minden MoE-réteg után megáll.

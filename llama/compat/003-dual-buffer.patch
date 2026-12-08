@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp dual-buffer a938bef3f, the multimodel branch merged into it): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65); the times of a cold load are logged (per buffer: allocation, file read, repack, upload wait; fit, model, context, warmup; the server load; DECISIONS 67)
+multimodel (csaki89/llama.cpp dual-buffer cbe12f30e, the multimodel branch merged into it): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65); the times of a cold load are logged (per buffer: allocation, file read, repack, upload wait; fit, model, context, warmup; the server load; DECISIONS 67); the MoE expert usage is logged with LLAMA_MOE_STATS=1 (the router's choice per layer and expert, prompt and generation apart, a summary at the end of a request; DECISIONS 68)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -8249,7 +8249,7 @@ index dba9d8ca8..d051ba570 100644
          c.wait();
      }
 diff --git a/include/llama.h b/include/llama.h
-index 3877b69e2..f79080600 100644
+index 3877b69e2..7076091b3 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -348,11 +348,28 @@ extern "C" {
@@ -8293,7 +8293,7 @@ index 3877b69e2..f79080600 100644
          // Abort callback
          // if it returns true, execution of llama_decode() will be aborted
          // currently works only with CPU execution
-@@ -821,6 +843,45 @@ extern "C" {
+@@ -821,6 +843,49 @@ extern "C" {
      // Check if the memory supports shifting
      LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
  
@@ -8311,6 +8311,10 @@ index 3877b69e2..f79080600 100644
 +    // nothing. After the park every buffer of the process still on the device is logged as a WARN (owner, role, size).
 +    LLAMA_API bool llama_park(struct llama_context * ctx, bool park);
 +    LLAMA_API bool llama_is_parked(const struct llama_context * ctx);
++    // MoE expert usage (LLAMA_MOE_STATS=1 at the context's creation, logging only): logs how many times the router of each
++    // layer selected each expert since the last report, apart for prompt processing and generation, with a summary (the share
++    // of the most used 10/20/30% of the experts), and starts counting again; does nothing without LLAMA_MOE_STATS
++    LLAMA_API void llama_moe_stats_report(struct llama_context * ctx, const char * label);
 +    // the context's model has park copies (llama_model_params.park), so llama_park can free its device
 +    LLAMA_API bool llama_park_available(const struct llama_context * ctx);
 +    // Move (needs the park copies): the model's GPU part goes to another GPU device of this process, given by name ("Vulkan1")
@@ -8340,7 +8344,7 @@ index 3877b69e2..f79080600 100644
      // State / sessions
      //
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea20062a6..4b36e77aa 100644
+index ea20062a6..c2fb715a0 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -9,14 +9,35 @@
@@ -8507,7 +8511,35 @@ index ea20062a6..4b36e77aa 100644
      const auto & hparams = model.hparams;
  
      cparams.n_seq_max = std::max(1u, params.n_seq_max);
-@@ -534,6 +666,7 @@ llama_context::llama_context(
+@@ -241,6 +373,27 @@ llama_context::llama_context(
+     cparams.cb_eval           = params.cb_eval;
+     cparams.cb_eval_user_data = params.cb_eval_user_data;
+ 
++    // the MoE expert usage counters (docs/DECISIONS.md 68): the main context of a MoE model only; the callback asks for the
++    // router's choice of every layer and hands everything else to the caller's callback
++    if (const char * env = getenv("LLAMA_MOE_STATS")) {
++        if (atoi(env) != 0 && hparams.n_expert > 0 && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT) {
++            moe_stats_on      = true;
++            moe_stats_user_cb = cparams.cb_eval;
++            moe_stats_user_ud = cparams.cb_eval_user_data;
++            cparams.cb_eval           = moe_stats_cb;
++            cparams.cb_eval_user_data = this;
++            for (auto & c : moe_stats_cur) {
++                c.resize((int) hparams.n_layer(), (int) hparams.n_expert);
++            }
++            for (auto & c : moe_stats_run) {
++                c.resize((int) hparams.n_layer(), (int) hparams.n_expert);
++            }
++            LLAMA_LOG_INFO("%s: moe_stats: counting the router's expert choices (%u layers, %u experts, %u used per token); "
++                "the eval callback syncs after every MoE layer, the speed is not the usual one\n",
++                __func__, hparams.n_layer(), hparams.n_expert, hparams.n_expert_used_max());
++        }
++    }
++
+     cparams.ctx_other = nullptr;
+ 
+     // TODO: more generic
+@@ -534,6 +687,7 @@ llama_context::llama_context(
      }
  
      // init the memory module
@@ -8515,7 +8547,7 @@ index ea20062a6..4b36e77aa 100644
      if (!hparams.vocab_only) {
          llama_memory_params params_mem = {
              /*.type_k    =*/ params.type_k,
-@@ -544,7 +677,52 @@ llama_context::llama_context(
+@@ -544,7 +698,52 @@ llama_context::llama_context(
              /*.no_alloc  =*/ model.no_alloc(),
          };
  
@@ -8569,7 +8601,7 @@ index ea20062a6..4b36e77aa 100644
      }
  
      // init backends
-@@ -622,6 +800,12 @@ llama_context::llama_context(
+@@ -622,6 +821,12 @@ llama_context::llama_context(
                  throw std::runtime_error("quantized V cache was requested, but this requires Flash Attention");
              }
          }
@@ -8582,7 +8614,7 @@ index ea20062a6..4b36e77aa 100644
      }
  
      // Initialize the full vocabulary token ids for backend samplers.
-@@ -633,9 +817,15 @@ llama_context::llama_context(
+@@ -633,9 +838,15 @@ llama_context::llama_context(
              sampling.token_ids_full_vocab[i] = i;
          }
      }
@@ -8598,7 +8630,7 @@ index ea20062a6..4b36e77aa 100644
      // wait for any pending asynchronous copies into the output buffers before they are freed
      synchronize();
  
-@@ -781,14 +971,659 @@ static int llama_graph_n_input_tensors(ggml_cgraph * gf) {
+@@ -781,14 +992,659 @@ static int llama_graph_n_input_tensors(ggml_cgraph * gf) {
  }
  
  void llama_context::sched_new(size_t max_nodes, bool parallel) {
@@ -9260,7 +9292,7 @@ index ea20062a6..4b36e77aa 100644
      if (!sched_need_reserve) {
          return;
      }
-@@ -942,6 +1777,8 @@ void llama_context::sched_reserve() {
+@@ -942,6 +1798,8 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -9269,7 +9301,7 @@ index ea20062a6..4b36e77aa 100644
  }
  
  void llama_context::synchronize() {
-@@ -1688,7 +2525,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1688,7 +2546,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
@@ -9299,7 +9331,7 @@ index ea20062a6..4b36e77aa 100644
          //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
  
          // with pipeline parallelism, the previous graph_compute_async may still be running
-@@ -1724,7 +2582,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1724,7 +2603,20 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
              return nullptr;
          }
  
@@ -9321,7 +9353,16 @@ index ea20062a6..4b36e77aa 100644
      }
  
      // set the input data for the input tensors
-@@ -1744,12 +2615,18 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1737,6 +2629,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
+     }
+ 
++    moe_stats_gen = ubatch.n_tokens <= std::max<uint32_t>(1, ubatch.n_seqs_unq); // one token per sequence
++
+     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+     if (status != GGML_STATUS_SUCCESS) {
+         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+@@ -1744,12 +2638,18 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -9340,7 +9381,7 @@ index ea20062a6..4b36e77aa 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -1998,11 +2875,21 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
+@@ -1998,11 +2898,21 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
  }
  
  int llama_context::decode(const llama_batch_ext & batch_inp) {
@@ -9362,7 +9403,7 @@ index ea20062a6..4b36e77aa 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -2089,6 +2976,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2089,6 +2999,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      }
      embd_seq.clear();
  
@@ -9399,7 +9440,7 @@ index ea20062a6..4b36e77aa 100644
      if (t_compute_start_us == 0) {
          t_compute_start_us = ggml_time_us();
      }
-@@ -2097,8 +3014,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2097,8 +3037,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -9408,7 +9449,7 @@ index ea20062a6..4b36e77aa 100644
      bool did_optimize = false;
  
      // handle any pending shifts/copies
-@@ -3079,7 +3994,9 @@ llm_graph_cb llama_context::graph_get_cb() const {
+@@ -3079,7 +4017,9 @@ llm_graph_cb llama_context::graph_get_cb() const {
          // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
          // FIXME: fix in ggml_backend_sched
          const bool full_offload = model.n_gpu_layers() > model.hparams.n_layer_all;
@@ -9419,7 +9460,7 @@ index ea20062a6..4b36e77aa 100644
              if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
                  const auto & dev_layer = model.dev_layer(il);
                  for (const auto & backend : backends) {
-@@ -3987,13 +4904,17 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
+@@ -3987,13 +4927,17 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
          for (size_t i = 0; i < backends.size(); ++i) {
              ggml_backend_t             backend = backends[i].get();
              ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
@@ -9439,7 +9480,7 @@ index ea20062a6..4b36e77aa 100644
          }
      }
      return ret;
-@@ -4273,6 +5194,8 @@ llama_context_params llama_context_default_params() {
+@@ -4273,6 +5217,8 @@ llama_context_params llama_context_default_params() {
          /*.type_k                      =*/ GGML_TYPE_F16,
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
@@ -9448,7 +9489,7 @@ index ea20062a6..4b36e77aa 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
-@@ -4758,6 +5681,1475 @@ bool llama_memory_can_shift(llama_memory_t mem) {
+@@ -4758,6 +5704,1541 @@ bool llama_memory_can_shift(llama_memory_t mem) {
      return mem->get_can_shift();
  }
  
@@ -9496,6 +9537,72 @@ index ea20062a6..4b36e77aa 100644
 +
 +bool llama_is_parked(const llama_context * ctx) {
 +    return ctx ? ctx->is_parked() : false;
++}
++
++// the MoE expert usage counters (docs/DECISIONS.md 68)
++bool llama_context::moe_stats_cb(struct ggml_tensor * t, bool ask, void * user_data) {
++    auto * ctx = (llama_context *) user_data;
++    static const char   pfx[] = "ffn_moe_topk-";
++    static const size_t npfx  = sizeof(pfx) - 1;
++    if (t->type == GGML_TYPE_I32 && strncmp(t->name, pfx, npfx) == 0) {
++        if (ask) {
++            return true;
++        }
++        auto &        c  = ctx->moe_stats_cur[ctx->moe_stats_gen ? 1 : 0];
++        const int     il = atoi(t->name + npfx);
++        const int64_t k  = t->ne[0];
++        const int64_t n  = t->ne[1];
++        if (il >= 0 && il < (int) c.sel.size() && t->nb[0] == sizeof(int32_t) && t->ne[2] == 1 && t->ne[3] == 1 && n > 0) {
++            // the top-k view of the argsort: k ids per token, the rows nb[1] apart; one read of the whole span
++            const size_t row = t->nb[1] / sizeof(int32_t);
++            ctx->moe_stats_buf.resize((size_t) (n - 1) * row + (size_t) k);
++            ggml_backend_tensor_get(t, ctx->moe_stats_buf.data(), 0, ctx->moe_stats_buf.size() * sizeof(int32_t));
++            auto & sel = c.sel[il];
++            for (int64_t j = 0; j < n; j++) {
++                const int32_t * ids = ctx->moe_stats_buf.data() + (size_t) j * row;
++                for (int64_t e = 0; e < k; e++) {
++                    if (ids[e] >= 0 && (size_t) ids[e] < sel.size()) {
++                        sel[ids[e]]++;
++                    }
++                }
++            }
++            c.tokens[il] += (uint64_t) n;
++        }
++        return true;
++    }
++    if (ctx->moe_stats_user_cb) {
++        return ctx->moe_stats_user_cb(t, ask, ctx->moe_stats_user_ud);
++    }
++    return !ask; // not asked for; a computed tensor goes on
++}
++
++void llama_context::moe_stats_report(const char * label) {
++    if (!moe_stats_on) {
++        return;
++    }
++    static const char * phase[2] = { "prompt processing", "generation" };
++    for (int p = 0; p < 2; p++) {
++        auto & c   = moe_stats_cur[p];
++        auto & run = moe_stats_run[p];
++        if (c.max_tokens() == 0) {
++            continue;
++        }
++        for (size_t il = 0; il < c.sel.size(); il++) {
++            if (c.tokens[il] > 0) {
++                LLAMA_LOG_INFO("moe_stats: %s: %s: %s\n", label, phase[p], llama_moe_layer_line((int) il, c).c_str());
++            }
++        }
++        LLAMA_LOG_INFO("moe_stats: %s: %s, summary: %s\n", label, phase[p],
++            llama_moe_summary_line(c, run.max_tokens() > 0 ? &run : nullptr).c_str());
++        run.add(c);
++        c.clear();
++    }
++}
++
++void llama_moe_stats_report(llama_context * ctx, const char * label) {
++    if (ctx) {
++        ctx->moe_stats_report(label ? label : "");
++    }
 +}
 +
 +bool llama_park_available(const llama_context * ctx) {
@@ -10925,10 +11032,18 @@ index ea20062a6..4b36e77aa 100644
  
  // deprecated
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 39c5619df..73a47a419 100644
+index 39c5619df..ad0ccc4ee 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
-@@ -19,6 +19,7 @@
+@@ -8,6 +8,7 @@
+ #include "llama-impl.h"
+ #include "llama-memory.h"
+ #include "llama-moe-cache.h"
++#include "llama-moe-stats.h"
+ 
+ #include "ggml-cpp.h"
+ #include "ggml-opt.h"
+@@ -19,6 +20,7 @@
  struct llama_model;
  class llama_batch_allocr;
  class llama_moe_cache;
@@ -10936,7 +11051,7 @@ index 39c5619df..73a47a419 100644
  
  class llama_io_read_i;
  class llama_io_write_i;
-@@ -379,6 +380,188 @@ private:
+@@ -379,6 +381,203 @@ private:
  
      bool sched_need_reserve = true;
  
@@ -10966,6 +11081,8 @@ index 39c5619df..73a47a419 100644
 +    // llama_park: free every device allocation (weights to their pinned copies, K/V to the host, compute buffers), or load it back
 +    bool park(bool to_park);
 +    bool is_parked() const { return parked; }
++    // logs the MoE expert usage since the last report and starts again (LLAMA_MOE_STATS, docs/DECISIONS.md 68)
++    void moe_stats_report(const char * label);
 +    size_t park_drop_demoted();
 +    // llama_move_device: the model's GPU part to another GPU device of the process (parked first, back unparked there)
 +    bool move_device(ggml_backend_dev_t to);
@@ -11007,6 +11124,19 @@ index 39c5619df..73a47a419 100644
 +    int         park_profile_n    = 3;
 +    int         park_profile_left = 0;
 +    const char * park_profile_tag = "";
++
++    // the MoE expert usage counters (LLAMA_MOE_STATS=1, logging only, docs/DECISIONS.md 68): the eval callback reads the
++    // router's choice (ffn_moe_topk-<il>) of every layer; moe_stats_report logs them and starts again (the server: at the end
++    // of a request); off, nothing changes (no callback)
++    static bool moe_stats_cb(struct ggml_tensor * t, bool ask, void * user_data);
++    bool        moe_stats_on  = false;
++    bool        moe_stats_gen = false; // the ubatch being computed is generation (one token per sequence; a speculative
++                                       // check of several draft tokens counts as prompt processing)
++    llama_moe_counts moe_stats_cur[2]; // [0] prompt processing, [1] generation; since the last report
++    llama_moe_counts moe_stats_run[2]; // the reports before
++    ggml_backend_sched_eval_callback moe_stats_user_cb = nullptr;
++    void *                           moe_stats_user_ud = nullptr;
++    std::vector<int32_t>             moe_stats_buf;
 +
 +    // the runtime state against the fresh load (docs/DECISIONS.md 55): the context, the backends (streams, pool, CUDA graphs),
 +    // the GPU (amdgpu power profile and clocks, KFD queues and evictions) and the CPU, as key/value pairs. An idle snapshot
@@ -15125,6 +15255,188 @@ index 9c0a51f3d..91e762d44 100644
      llama_model_params params;
  
      struct impl;
+diff --git a/src/llama-moe-stats.h b/src/llama-moe-stats.h
+new file mode 100644
+index 000000000..ba7685149
+--- /dev/null
++++ b/src/llama-moe-stats.h
+@@ -0,0 +1,176 @@
++#pragma once
++
++// dual-buffer fork: the MoE expert usage counters (LLAMA_MOE_STATS=1, logging only, docs/DECISIONS.md 68): how many times the
++// router of each layer selects each expert, apart for prompt processing and generation; header only, so the unit test
++// (tests/test-moe-stats.cpp) needs no exported symbols
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <vector>
++
++struct llama_moe_counts {
++    // [layer][expert], and the tokens routed per layer
++    std::vector<std::vector<uint64_t>> sel;
++    std::vector<uint64_t>              tokens;
++
++    void resize(int n_layer, int n_expert) {
++        sel.assign(n_layer, std::vector<uint64_t>(n_expert, 0));
++        tokens.assign(n_layer, 0);
++    }
++
++    void clear() {
++        for (auto & l : sel) {
++            std::fill(l.begin(), l.end(), 0);
++        }
++        std::fill(tokens.begin(), tokens.end(), 0);
++    }
++
++    uint64_t max_tokens() const {
++        uint64_t m = 0;
++        for (uint64_t t : tokens) {
++            m = std::max(m, t);
++        }
++        return m;
++    }
++
++    void add(const llama_moe_counts & o) {
++        for (size_t il = 0; il < sel.size() && il < o.sel.size(); il++) {
++            for (size_t e = 0; e < sel[il].size() && e < o.sel[il].size(); e++) {
++                sel[il][e] += o.sel[il][e];
++            }
++            tokens[il] += o.tokens[il];
++        }
++    }
++};
++
++// the share of the selections that falls on the most used frac part of the experts (at least one expert); 0 without selections
++inline double llama_moe_top_share(const std::vector<uint64_t> & counts, double frac) {
++    std::vector<uint64_t> c(counts);
++    std::sort(c.begin(), c.end(), [](uint64_t a, uint64_t b) { return a > b; });
++    uint64_t total = 0;
++    for (uint64_t v : c) {
++        total += v;
++    }
++    if (total == 0 || c.empty()) {
++        return 0.0;
++    }
++    size_t k = (size_t) (frac * (double) c.size() + 0.5);
++    k = std::max<size_t>(1, std::min(k, c.size()));
++    uint64_t top = 0;
++    for (size_t i = 0; i < k; i++) {
++        top += c[i];
++    }
++    return (double) top / (double) total;
++}
++
++// the experts with any selection
++inline int llama_moe_used(const std::vector<uint64_t> & counts) {
++    int n = 0;
++    for (uint64_t v : counts) {
++        n += v > 0;
++    }
++    return n;
++}
++
++// the most used frac part of the experts (the ids, ties to the lower id)
++inline std::vector<int> llama_moe_top_set(const std::vector<uint64_t> & counts, double frac) {
++    std::vector<int> ids(counts.size());
++    for (size_t i = 0; i < ids.size(); i++) {
++        ids[i] = (int) i;
++    }
++    std::stable_sort(ids.begin(), ids.end(), [&](int a, int b) { return counts[a] > counts[b]; });
++    size_t k = (size_t) (frac * (double) counts.size() + 0.5);
++    k = std::max<size_t>(1, std::min(k, counts.size()));
++    ids.resize(k);
++    std::sort(ids.begin(), ids.end());
++    return ids;
++}
++
++// the share of a's selections that falls on the top frac set of b: how well a hot set chosen from b (the run so far) would
++// have served a (this request); 0 without selections in a
++inline double llama_moe_hit_share(const std::vector<uint64_t> & a, const std::vector<uint64_t> & b, double frac) {
++    uint64_t total = 0;
++    for (uint64_t v : a) {
++        total += v;
++    }
++    if (total == 0) {
++        return 0.0;
++    }
++    uint64_t hit = 0;
++    for (int e : llama_moe_top_set(b, frac)) {
++        if ((size_t) e < a.size()) {
++            hit += a[e];
++        }
++    }
++    return (double) hit / (double) total;
++}
++
++inline std::string llama_moe_fmt(const char * fmt, double a, double b, double c) {
++    char buf[128];
++    snprintf(buf, sizeof(buf), fmt, a, b, c);
++    return buf;
++}
++
++// the per layer line: "layer 12: 300 tokens, 120/128 experts used, top 10/20/30%: 31.0/48.2/61.5% | 5 0 17 ..." (the counts
++// in expert order)
++inline std::string llama_moe_layer_line(int il, const llama_moe_counts & c) {
++    const auto & s = c.sel[il];
++    std::string line = "layer " + std::to_string(il) + ": " + std::to_string(c.tokens[il]) + " tokens, " +
++        std::to_string(llama_moe_used(s)) + "/" + std::to_string(s.size()) + " experts used, top 10/20/30%: " +
++        llama_moe_fmt("%.1f/%.1f/%.1f%%", 100.0 * llama_moe_top_share(s, 0.1), 100.0 * llama_moe_top_share(s, 0.2),
++            100.0 * llama_moe_top_share(s, 0.3)) + " |";
++    for (uint64_t v : s) {
++        line += " " + std::to_string(v);
++    }
++    return line;
++}
++
++// the summary over the MoE layers that ran for every token (the last layer of a prompt runs for its output tokens only, it is
++// left out and counted): the mean, the lowest and the highest top 10/20/30% share; with a run
++// (the counts before this request, or nullptr) also the mean share of this request on the top 10/20/30% set of the run
++inline std::string llama_moe_summary_line(const llama_moe_counts & c, const llama_moe_counts * run) {
++    const double fr[3] = { 0.1, 0.2, 0.3 };
++    double sum[3] = { 0, 0, 0 }, lo[3] = { 1, 1, 1 }, hi[3] = { 0, 0, 0 }, hit[3] = { 0, 0, 0 };
++    int n = 0, n_run = 0, n_short = 0;
++    const uint64_t n_tok = c.max_tokens();
++    for (size_t il = 0; il < c.sel.size(); il++) {
++        if (c.tokens[il] == 0) {
++            continue;
++        }
++        if (c.tokens[il] < n_tok) {
++            n_short++;
++            continue;
++        }
++        n++;
++        for (int i = 0; i < 3; i++) {
++            const double s = llama_moe_top_share(c.sel[il], fr[i]);
++            sum[i] += s;
++            lo[i] = std::min(lo[i], s);
++            hi[i] = std::max(hi[i], s);
++        }
++        if (run && il < run->sel.size() && run->tokens[il] > 0) {
++            n_run++;
++            for (int i = 0; i < 3; i++) {
++                hit[i] += llama_moe_hit_share(c.sel[il], run->sel[il], fr[i]);
++            }
++        }
++    }
++    if (n == 0) {
++        return "no MoE layer ran";
++    }
++    std::string line = std::to_string(n_tok) + " tokens, " + std::to_string(n) + " MoE layers, " +
++        std::to_string(c.sel[0].size()) + " experts each; the share of the selections on the most used 10/20/30% of the experts of a layer: mean " +
++        llama_moe_fmt("%.1f/%.1f/%.1f%%", 100.0 * sum[0] / n, 100.0 * sum[1] / n, 100.0 * sum[2] / n) + ", lowest " +
++        llama_moe_fmt("%.1f/%.1f/%.1f%%", 100.0 * lo[0], 100.0 * lo[1], 100.0 * lo[2]) + ", highest " +
++        llama_moe_fmt("%.1f/%.1f/%.1f%%", 100.0 * hi[0], 100.0 * hi[1], 100.0 * hi[2]);
++    if (n_run > 0) {
++        line += "; on the top 10/20/30% of the run before it: " +
++            llama_moe_fmt("%.1f/%.1f/%.1f%%", 100.0 * hit[0] / n_run, 100.0 * hit[1] / n_run, 100.0 * hit[2] / n_run);
++    }
++    if (n_short > 0) {
++        line += "; left out: " + std::to_string(n_short) + " layer(s) with fewer tokens (the output tokens only)";
++    }
++    return line;
++}
 diff --git a/src/llama-park-state.h b/src/llama-park-state.h
 new file mode 100644
 index 000000000..e8d67bc31
@@ -15327,20 +15639,21 @@ index e3699ea1d..53644d3ee 100644
          int n_sources_defined = 0;
          if (metadata != nullptr) {
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 4224a15ae..a7b755917 100644
+index 4224a15ae..3e1256525 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -287,6 +287,9 @@ set_tests_properties(test-llama-context PROPERTIES
+@@ -287,6 +287,10 @@ set_tests_properties(test-llama-context PROPERTIES
  
  llama_build(test-fusion.cpp)
  
 +llama_build_and_test(test-park-state.cpp  LABEL behavior)
++llama_build_and_test(test-moe-stats.cpp   LABEL behavior)
 +llama_build_and_test(test-park-hybrid.cpp LABEL behavior)
 +llama_build_and_test(test-park-all.cpp    LABEL behavior)
  llama_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp  LABEL behavior)
  llama_build_and_test(test-jinja.cpp  LABEL behavior)
  llama_test(test-jinja  NAME test-jinja-py  ARGS -py  LABEL "python behavior")
-@@ -382,6 +385,7 @@ endif()
+@@ -382,6 +386,7 @@ endif()
  llama_build_and_test(test-mtmd-c-api.c  LABEL behavior  LINK mtmd)
  
  llama_build_and_test(test-mtmd-impl.cpp  LABEL behavior  LINK mtmd)
@@ -15348,6 +15661,106 @@ index 4224a15ae..a7b755917 100644
  
  # GGUF model data fetcher library for tests that need real model metadata
  # Only compile when cpp-httplib has SSL support (CPPHTTPLIB_OPENSSL_SUPPORT)
+diff --git a/tests/test-moe-stats.cpp b/tests/test-moe-stats.cpp
+new file mode 100644
+index 000000000..b0cb445ae
+--- /dev/null
++++ b/tests/test-moe-stats.cpp
+@@ -0,0 +1,94 @@
++// dual-buffer fork: the MoE expert usage counters and their log lines (src/llama-moe-stats.h, DECISIONS.md 68)
++
++#include "../src/llama-moe-stats.h"
++
++#include <cmath>
++#include <cstdio>
++#include <string>
++
++static int n_fail = 0;
++
++static void check(bool ok, const char * what) {
++    if (!ok) {
++        fprintf(stderr, "FAIL: %s\n", what);
++        n_fail++;
++    }
++}
++
++static void check_eq(const std::string & got, const std::string & want, const char * what) {
++    if (got != want) {
++        fprintf(stderr, "FAIL: %s: got '%s', want '%s'\n", what, got.c_str(), want.c_str());
++        n_fail++;
++    }
++}
++
++static bool near(double a, double b) {
++    return std::fabs(a - b) < 1e-9;
++}
++
++int main() {
++    // 10 experts: the most used one has 50 of 100 selections, the next two 20 and 10, the rest 20 in all
++    const std::vector<uint64_t> skew = { 2, 20, 2, 50, 3, 10, 3, 4, 3, 3 };
++    check(near(llama_moe_top_share(skew, 0.1), 0.50), "top 10% (1 expert)");
++    check(near(llama_moe_top_share(skew, 0.2), 0.70), "top 20% (2 experts)");
++    check(near(llama_moe_top_share(skew, 0.3), 0.80), "top 30% (3 experts)");
++    check(near(llama_moe_top_share(std::vector<uint64_t>(10, 7), 0.3), 0.30), "uniform: the share is the part");
++    check(near(llama_moe_top_share(std::vector<uint64_t>(10, 0), 0.3), 0.0), "no selections");
++    // 32 experts (gpt-oss): 10% is 3 experts, at least one always
++    std::vector<uint64_t> g(32, 1);
++    g[5] = 29;
++    check(near(llama_moe_top_share(g, 0.1), 31.0 / 60.0), "32 experts: top 10% is 3 experts");
++    check(near(llama_moe_top_share({ 4, 1 }, 0.1), 0.8), "two experts: at least one");
++    check(llama_moe_used(skew) == 10 && llama_moe_used({ 0, 3, 0 }) == 1, "used experts");
++
++    // the top set (ties to the lower id) and the hit share of another request on it
++    const std::vector<int> top = llama_moe_top_set(skew, 0.3);
++    check(top.size() == 3 && top[0] == 1 && top[1] == 3 && top[2] == 5, "top set");
++    check(near(llama_moe_hit_share({ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, skew, 0.3), 0.3), "hit share: uniform request");
++    check(near(llama_moe_hit_share({ 0, 5, 0, 5, 0, 0, 0, 0, 0, 0 }, skew, 0.2), 1.0), "hit share: all on the hot set");
++
++    // counters: two layers, the second without a router (a dense layer), 4 experts
++    llama_moe_counts c;
++    c.resize(2, 4);
++    c.sel[0] = { 6, 1, 0, 1 };
++    c.tokens[0] = 4; // 4 tokens, 2 experts each
++    check(c.max_tokens() == 4, "tokens");
++    check_eq(llama_moe_layer_line(0, c), "layer 0: 4 tokens, 3/4 experts used, top 10/20/30%: 75.0/75.0/75.0% | 6 1 0 1", "layer line");
++    check_eq(llama_moe_summary_line(c, nullptr),
++        "4 tokens, 1 MoE layers, 4 experts each; the share of the selections on the most used 10/20/30% of the experts of a layer: "
++        "mean 75.0/75.0/75.0%, lowest 75.0/75.0/75.0%, highest 75.0/75.0/75.0%", "summary");
++
++    llama_moe_counts run;
++    run.resize(2, 4);
++    run.sel[0] = { 0, 9, 0, 1 };
++    run.tokens[0] = 5;
++    check_eq(llama_moe_summary_line(c, &run),
++        "4 tokens, 1 MoE layers, 4 experts each; the share of the selections on the most used 10/20/30% of the experts of a layer: "
++        "mean 75.0/75.0/75.0%, lowest 75.0/75.0/75.0%, highest 75.0/75.0/75.0%; on the top 10/20/30% of the run before it: 12.5/12.5/12.5%",
++        "summary with the run before");
++
++    // a prompt: the last layer ran for the output token only, it stays out of the summary
++    llama_moe_counts pp;
++    pp.resize(3, 4);
++    pp.sel[0] = { 6, 1, 0, 1 };
++    pp.tokens[0] = 4;
++    pp.sel[1] = { 6, 1, 0, 1 };
++    pp.tokens[1] = 4;
++    pp.sel[2] = { 0, 1, 1, 0 };
++    pp.tokens[2] = 1;
++    check_eq(llama_moe_summary_line(pp, nullptr),
++        "4 tokens, 2 MoE layers, 4 experts each; the share of the selections on the most used 10/20/30% of the experts of a layer: "
++        "mean 75.0/75.0/75.0%, lowest 75.0/75.0/75.0%, highest 75.0/75.0/75.0%; left out: 1 layer(s) with fewer tokens (the output tokens only)",
++        "summary without the output-only layer");
++
++    run.add(c);
++    check(run.sel[0][0] == 6 && run.sel[0][1] == 10 && run.tokens[0] == 9, "add");
++    c.clear();
++    check(c.max_tokens() == 0 && c.sel[0][0] == 0, "clear");
++    check_eq(llama_moe_summary_line(c, nullptr), "no MoE layer ran", "nothing ran");
++
++    if (n_fail == 0) {
++        printf("test-moe-stats: OK\n");
++    }
++    return n_fail == 0 ? 0 : 1;
++}
 diff --git a/tests/test-mtmd-park.cpp b/tests/test-mtmd-park.cpp
 new file mode 100644
 index 000000000..d8b00381a
@@ -16603,7 +17016,7 @@ index 27763563c..d29130478 100644
  // if chunk is nullptr, we assume the default case where chunk is an image chunk
  MTMD_API bool mtmd_decode_use_non_causal(const mtmd_context * ctx, const mtmd_input_chunk * chunk);
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 4596e788b..efc81c359 100644
+index 4596e788b..053ab8a23 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -330,6 +330,7 @@ struct server_slot {
@@ -16614,7 +17027,17 @@ index 4596e788b..efc81c359 100644
  
      stop_type stop;
  
-@@ -1027,6 +1028,10 @@ public:
+@@ -806,6 +807,9 @@ struct server_slot {
+         }
+ 
+         common_speculative_print_stats(spec);
++
++        // the MoE expert usage of the request (LLAMA_MOE_STATS=1 only, docs/DECISIONS.md 68)
++        llama_moe_stats_report(ctx_tgt, string_format("slot %d, task %d", id, task ? task->id : -1).c_str());
+     }
+ 
+     json to_json(bool only_metrics = false) const {
+@@ -1027,6 +1031,10 @@ public:
  
      mtmd_context * mctx = nullptr;
      mtmd_helper_cap mtmd_cap = {};
@@ -16625,7 +17048,7 @@ index 4596e788b..efc81c359 100644
      // note: video_params.ffmpeg_bin_dir points into params_base, which outlives this struct
      mtmd_helper_init_opt init_opt = mtmd_helper_init_opt_default();
      const llama_vocab * vocab = nullptr;
-@@ -1287,6 +1292,9 @@ private:
+@@ -1287,6 +1295,9 @@ private:
                              if (i < params_base.fit_params_target.size()) {
                                  SRV_DBG("[mtmd] adding %.2f MiB to fit_params_target for device %s\n", size / (1024.0 * 1024.0), ggml_backend_dev_name(dev));
                                  params_base.fit_params_target[i] += size;
@@ -16635,7 +17058,7 @@ index 4596e788b..efc81c359 100644
                              }
                              break;
                          }
-@@ -1397,6 +1405,12 @@ private:
+@@ -1397,6 +1408,12 @@ private:
                  SRV_ERR("failed to load multimodal model, '%s'\n", mmproj_path.c_str());
                  return false;
              }
@@ -16648,7 +17071,7 @@ index 4596e788b..efc81c359 100644
              SRV_INF("loaded multimodal model, '%s'\n", mmproj_path.c_str());
  
              init_opt.video_params.fps_target = params_base.video_fps;
-@@ -3178,6 +3192,176 @@ private:
+@@ -3178,6 +3195,176 @@ private:
                  {
                      // do nothing
                  } break;
@@ -16825,7 +17248,7 @@ index 4596e788b..efc81c359 100644
              case SERVER_TASK_TYPE_METRICS:
                  {
                      int n_processing_slots = 0;
-@@ -4341,6 +4525,7 @@ private:
+@@ -4341,6 +4528,7 @@ private:
                          metrics.add_prompt_cached(n_past);
  
                          slot.prompt.tokens.keep_first(n_past);
@@ -16833,7 +17256,7 @@ index 4596e788b..efc81c359 100644
  
                          // this is to signal the client that the request has started processing
                          if (slot.task->params.stream) {
-@@ -4372,6 +4557,12 @@ private:
+@@ -4372,6 +4560,12 @@ private:
  
                      slot.mem.seq_rm(slot.id, p0, -1);
  
@@ -16846,7 +17269,7 @@ index 4596e788b..efc81c359 100644
                      // shared prompt prefix: once it is processed, the children continue from it with their own prompt
                      bool wait_shared = false;
                      if (slot.task->n_tokens_shared > 0) {
-@@ -5858,6 +6049,63 @@ void server_routes::init_routes() {
+@@ -5858,6 +6052,63 @@ void server_routes::init_routes() {
          return res;
      };
  

@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer a938bef3f") {
-		t.Fatal("patch 003: the header does not name the fork commit a938bef3f")
+	if !strings.Contains(header, "dual-buffer cbe12f30e") {
+		t.Fatal("patch 003: the header does not name the fork commit cbe12f30e")
 	}
 }
 
@@ -716,6 +716,24 @@ func TestDualbufPatchLoadTiming(t *testing.T) {
 		"src/llama-model.cpp":        {"load timing: %-12s", "load timing: placement and tensors", "load timing: load_tensors"},
 		"common/common.cpp":          {"load timing: fit %.2f s, model %.2f s, context %.2f s, warmup %.2f s"},
 		"tools/server/server.cpp":    {"load timing: load_model"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 147: the MoE expert usage is counted and logged with LLAMA_MOE_STATS=1 only (the router's choice of every layer,
+// per phase, a summary at the end of a request); without it no eval callback is set
+func TestDualbufPatchMoEStats(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-context.cpp":           {`getenv("LLAMA_MOE_STATS")`, `"ffn_moe_topk-"`, "return ctx->moe_stats_user_cb(t, ask, ctx->moe_stats_user_ud);", "return !ask;"},
+		"src/llama-moe-stats.h":           {"llama_moe_top_share", "on the top 10/20/30% of the run before it"},
+		"tools/server/server-context.cpp": {"llama_moe_stats_report(ctx_tgt,"},
+		"include/llama.h":                 {"LLAMA_API void llama_moe_stats_report(struct llama_context * ctx, const char * label);"},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

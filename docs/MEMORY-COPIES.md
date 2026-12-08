@@ -1,6 +1,6 @@
-# A súlyok példányai a RAM-ban és a hideg betöltés ideje (felmérés, DECISIONS 145)
+# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147)
 
-Állapot: felmérés, a viselkedés nem változott. Új csak a naplózás (llama.cpp fork DECISIONS 67, Ollama DECISIONS 145). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
+Állapot: felmérés, a viselkedés nem változott. Új csak a naplózás (llama.cpp fork DECISIONS 67 és 68, Ollama DECISIONS 145 és 147). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
 
 ## 1. Hol vannak a súlyok, és hány példányban
 
@@ -172,3 +172,78 @@ A nem redundáns mag a 3. zóna két példánya: a codernél 15,0 GiB (0,87×), 
 - Az Ollama `dualbuf: load timing` sora (`before_load`, `load`) és a „llama-server started in”.
 
 Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
+
+## 6. A MoE-expertek használata
+
+**Mit naplóz** (llama.cpp fork DECISIONS 68, Ollama DECISIONS 147; csak naplózás, alapból ki van kapcsolva):
+- **Bekapcsolás:** `LLAMA_MOE_STATS=1` az Ollama környezetében. A runner a teljes környezetet örökli (`llm/llama_server.go`: `cmd.Env = os.Environ()`), így a llama-server is megkapja. A compose-fájl nem változott.
+- **Mit számol:** minden MoE-réteg routerének választását (`ffn_moe_topk-<il>`), expertenként, külön a prompt-feldolgozásra és a generálásra.
+- **A kérés végén:**
+  - fázisonként és rétegenként egy sor: `moe_stats: slot N, task M: <prompt processing|generation>: layer L: T tokens, U/E experts used, top 10/20/30%: a/b/c% | n0 … n(E-1)`;
+  - utána egy összesítő: a leggyakoribb 10/20/30% expertre eső rész rétegenkénti átlaga, minimuma és maximuma;
+  - a második kérés óta a mintán kívüli találat is: `on the top 10/20/30% of the run before it`.
+- **Mintán kívüli találat:** ennek a kérésnek a választásaiból mennyi esett volna az előző kérések együttes top-halmazára. Egy előre, rögzítve kiválasztott GPU-s halmazt ez minősít, nem a kérésen belüli top-rész.
+- **Kis minta:** a kérésen belüli top-rész rövid kérésnél a véletlen miatt is magas. Például 8 token × 8 expert = 64 választás 32 expertre egyenletes eloszlásnál is jócskán 10% fölötti top-10%-ot ad.
+- **Ára, ha be van kapcsolva:** az ütemező minden MoE-réteg után megáll és visszaolvas, ezért bekapcsolva sebességet nem mérünk.
+
+**A modellek** (a GGUF-metaadatokból):
+
+| | rétegek | expert / használt | egy expert (3 mátrix) | expert-súly tokenenként |
+|---|---|---|---|---|
+| qwen3-coder:30b (Q4_K_M) | 48 | 128 / 8 | 3 × 2048 × 768 ≈ 4,7 M paraméter, kb. 2,8 MiB | 384 választás, kb. 1,05 GiB |
+| gpt-oss:20b (MXFP4) | 24 | 32 / 4 | 3 × 2880 × 2880 ≈ 24,9 M paraméter, kb. 13 MiB | 96 választás, kb. 1,25 GiB |
+
+**A mostani elhelyezés:**
+- A flex és a 3. zóna egész rétegeket tesz a GPU-ra vagy a CPU-ra.
+- Ha az expert-súlyok b része van a GPU-n, a választások b része fut ott, mert a rétegek egyformák és a választás rétegenként mindig `n_expert_used`.
+- A generálás CPU-része a CPU-n maradt expertek bájtjaival arányos, vagyis (1 − b)-vel.
+- A coder rövid kontextusnál kb. a felét tartja GPU-n (b ≈ 0,5; 1. pont: 8,8 GiB CPU / 8,9 GiB GPU). Hosszú kontextusnál a flex-sáv lemegy, és b közel 0.
+
+**Mit hozna a rétegen belüli megosztás** (ugyanannyi VRAM-mal):
+- Ha minden réteg a saját leggyakoribb b részét tartja a GPU-n, a GPU-ra eső rész H(b) lesz: a mért mintán kívüli találat b-nél.
+- A CPU-rész ekkor (1 − b)-ről (1 − H(b))-re csökken. A CPU-rész relatív csökkenése 1 − (1 − H)/(1 − b):
+
+| b (a VRAM-ban lévő expert-rész) | H = b (egyenletes) | H = 1,5 b | H = 2 b |
+|---|---|---|---|
+| 0,1 | 0 | 5,6% | 11,1% |
+| 0,2 | 0 | 12,5% | 25,0% |
+| 0,3 | 0 | 21,4% | 42,9% |
+
+- Ez a CPU-rész csökkenése, nem a teljes tokenidőé. A tokenidő azzal a résszel csökken, amennyit a CPU-s expertek adnak belőle (a generálás CPU-oldali része a split-profilból olvasható, fork DECISIONS 55).
+- **A helyi minta nem a célmodell** (granite-3.1-1b-a400m, egyetlen 24 tokenes prompt és 8 token, CPU). A kérésen belül top 10/20/30% = 29/50/69% (generálás) és 22/39/57% (prompt), de ez a kis minta miatt magas. A mintán kívüli találatra nincs adat (a két kérés azonos volt). A qwen3 és a gpt-oss terhelés-kiegyenlítő veszteséggel tanult, ezért hosszú távon közel egyenletes eloszlás várható. Hogy egy beszélgetésen belül mennyire tér el ettől, azt csak a NAS-napló dönti el.
+
+**Mi kellene hozzá** (nincs megvalósítva):
+
+1. **Először a meglévő eszköz: az upstream MoE-cache** (`--moe-cache-mib`, `src/llama-moe-cache.cpp`, a b12177-ben benne van).
+   - **Mit csinál:** a CPU-n lévő MoE-rétegek expertjeiből egy SLRU-gyorsítótárat tart a GPU-n. Kis batch-nél (generálás) a réteg a GPU-n fut, a hiányzó expertek a másolás-callbackben feltöltődnek. Nagy batch-nél kimarad, ott a dual-buffer / op offload marad.
+   - **Előnye:** nincs rétegenkénti GPU↔CPU-váltás, és a halmaz magától követi a beszélgetést. Az Ollama ma nem adja át, a fork pedig csak részben kezeli: a park nélküle építi az ütemezőt, a move megtartja.
+   - **Ára:**
+     - Egy tévedés egy expert feltöltése PCIe-n (coder kb. 2,8 MiB, gpt-oss kb. 13 MiB). Ez lassabb, mint ha a CPU olvasná ugyanazt a RAM-ból.
+     - A gyorsítótár csak h > 1 − BW_PCIe / BW_RAM találati arány fölött nyer. Ha a PCIe fele olyan gyors, mint a CPU RAM-olvasása, ez 50%.
+     - A VRAM-ot a zónatervnek le kell foglalnia, ami a flex-sávtól veszi el.
+   - **Mi kell a forkban:** a zónaterv számoljon a gyorsítótárral; a flex mozgás, a park, a demote és a move kezelje (mindent vagy semmit); az Ollama adja át a méretet (`dualbuf.yaml`). A találati arányt az upstream a kontextus végén naplózza (`llama_moe_cache: … hit rate`), ezt kérésenként kellene.
+2. **Rögzített, betöltéskor választott meleg halmaz** (a mért eloszlásból):
+   - **Az expertek átrendezése betöltéskor:**
+     - A router súlyának (`ffn_gate_inp`) sorai, az expert-bias (`exp_probs_b`) és a három expert-tenzor (`ffn_up/gate/down_exps`, és ahol van, a bias) az expert-tengely mentén ugyanazzal a permutációval rendeződnek: elöl a meleg expertek.
+     - A modell egyenértékű marad, a router már az új sorrendben ad azonosítót, újraszámozás nem kell.
+     - A permutáció a mentett statisztikából jön, modellenként; az Ollamának kellene megőriznie.
+   - **A tenzorok kettévágása:**
+     - Minden expert-tenzor két tenzor lesz: [.., k] a GPU-n és [.., E − k] a CPU-n.
+     - Ezek külön tenzorok, ezért a mai tenzoronkénti gépezet (park-másolat, `CPU_REPACK`, dual-buffer host-másolat) változatlanul viszi őket. RAM-ban nem lesz több példány, mint ma.
+   - **Számolás:**
+     - Rétegenként két `mul_mat_id`: a GPU-s a k alatti azonosítókkal, a CPU-s a k fölöttiekkel (eltolva), a két eredmény összege.
+     - A `mul_mat_id`-nek ehhez ki kell hagynia a nem helyi azonosítókat. Ez új opció a CPU-, HIP- és Vulkan-kernelekben. A „nullás súllyal a szomszéd experten” kerülőút éppen a CPU-n számolna feleslegesen.
+   - **Ütemező:**
+     - Minden MoE-réteg GPU-n és CPU-n is fut. Ez rétegenként legalább két váltás: coder 96, gpt-oss 48 tokenenként; ma a CPU-rétegek egy tömbben vannak, kevés váltással.
+     - Nyereség csak akkor marad, ha a két ág párhuzamosan fut: a bemenet host-másolata a GPU-ág előtt indul, a CPU-ág a GPU-ággal egy időben számol. Ez ütemező-munka, ma a splitek sorban futnak.
+     - A váltásonkénti költséget a split-profil adja meg (fork DECISIONS 55).
+   - **Zónák:** a flex egysége a réteg helyett a réteg meleg / hideg vágási pontja lenne. Hosszú kontextusnál előbb a hideg expertek mennek le, a meleg rész marad. Ez hozná a legtöbbet: a GPU-n maradó kevés hely a legtöbbet használt experteké.
+   - **Prompt-feldolgozás:** nagy batch-nél szinte minden expert kell, ott a dual-buffer / op offload marad, a vágás nem számít.
+   - **A halmaz cseréje** új permutációt jelent, vagyis újratöltést. A betöltések között a statisztika mentése és betöltése kell.
+
+**Döntési szabály a NAS-naplóból** (a NAS-tesztet nem ez a munka írja):
+- **Hogyan:** egy munkamenet `LLAMA_MOE_STATS=1`-gyel, több kéréssel a coderen és a gpt-oss-on, majd `grep "moe_stats: .*summary"`.
+- **Mit kell nézni:** az `on the top 10/20/30% of the run before it` értékét, a generálásban.
+- **Ha közel 10/20/30%:** az eloszlás a kéréseken át egyenletes, a rögzített meleg halmaz nem hoz semmit. A MoE-cache csak akkor, ha a kérésen belüli top-rész nagy (a beszélgetésen belül van melegség), és a találati arány a fenti küszöb fölött van.
+- **Ha jóval fölötte** (például 10%-nál legalább 20%): a fenti táblázat szerint a CPU-rész 11–25%-kal csökkenhet. Először a MoE-cache-t érdemes kipróbálni, mert csak egy kapcsoló és a zónaterv; a 2. pont csak utána.
+- **Bármelyik b-re:** a rétegsorok expertenkénti számaiból tetszőleges b-re kiszámolható a H(b).
