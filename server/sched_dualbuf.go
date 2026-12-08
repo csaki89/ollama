@@ -194,11 +194,6 @@ func (s *Scheduler) dualbufPrepare(ctx context.Context, m *Model, requestOpts ma
 			db.placement = g.Device
 			db.firstDevice = devices[0]
 			db.tiers = devices
-			if db.movesInProcess() && opts.UseMMap == nil {
-				// the in-process moves need the weights in RAM-backed buffers (llama-server --park needs --load-mode none)
-				noMmap := false
-				opts.UseMMap = &noMmap
-			}
 			if g.Device == multimodel.DeviceCPU {
 				if pr := s.dualbufParkedFor(m); pr != nil {
 					// the parked GPU instance runs it on the CPU, without a reload
@@ -213,6 +208,13 @@ func (s *Scheduler) dualbufPrepare(ctx context.Context, m *Model, requestOpts ma
 				} else {
 					opts.NumGPU = 0
 				}
+			}
+			// after the CPU case: a CPU request served by the GPU instance has that instance's no-mmap too (it was left out
+			// there, and the request had other options than the runner: a reload; DECISIONS 146)
+			if db.movesInProcess() && opts.UseMMap == nil {
+				// the in-process moves need the weights in RAM-backed buffers (llama-server --park needs --load-mode none)
+				noMmap := false
+				opts.UseMMap = &noMmap
 			}
 		}
 	}

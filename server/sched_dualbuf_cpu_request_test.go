@@ -28,6 +28,8 @@ func TestDualbufNumGPUZeroParksTheLoadedRunner(t *testing.T) {
 	lm.dualbuf.launch = cfg.Resolve("big:latest", nil, nil, nil, nil).Launch()
 	lm.dualbuf.firstDevice = "gpu0"
 	lm.ProjectorPaths = []string{"/m/big.mmproj"}
+	noMmap := false
+	r.Options.UseMMap = &noMmap // as loaded: an in-process mover maps no file
 
 	m := &Model{ModelPath: lm.ModelPath, ShortName: lm.ShortName, ProjectorPaths: lm.ProjectorPaths}
 	opts := api.DefaultOptions()

@@ -251,11 +251,13 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 (b) **Az okok:**
 - A `dualbufPrepare` a `num_gpu: 0` kérésnél az eszközlistát `[cpu]`-ra cserélte. A parkolt útvonal (`viaParked`) ezt a listát hagyta a kérésen. A `dualbufFingerprint` viszont a listát is tartalmazza, ezért a futó (`[GPU, cpu]`) és a kérés (`[cpu]`) ujjlenyomata eltért, és a `needsReload` újratöltést kért.
 - A `needsReload` ugyanígy eltérésnek vette a `num_gpu: 0`-t a futó opcióihoz képest.
+- A futó `use_mmap: false`-szal töltődött, mert a parkhoz nem képezheti le a fájlt. A `dualbufPrepare` ezt az elhelyezés alapján állítja be, a CPU-ág előtt, amikor a kérés elhelyezése még `cpu`. A CPU-kérésből így kimaradt, és ez is újratöltést kért (a CI tesztje fogta meg).
 - Az újratöltés a GPU-s elhelyezéssel, de `num_gpu: 0`-val ment. Ilyenkor a scheduler üres GPU-listát ad, ezért jött a WARN.
 - A naplósor a döntés előtt íródott, és nem mondta meg, hogy végül újratöltés lett.
 
 (c) **A javítás:**
 - **Ugyanaz a futó:** a parkolt (vagy parkolandó) futóra irányított CPU-kérés a futó elhelyezését, eszközlistáját és első eszközét kapja (`servedBy`), így a scheduler szemében ugyanaz a futó.
+- **A `use_mmap`:** a `use_mmap: false` beállítása a CPU-ág után fut, így a futót kiszolgáló CPU-kérés is megkapja.
 - **A `num_gpu` nem eltérés:** az ilyen kérésnél a `needsReload` nem veszi eltérésnek a `num_gpu`-t, mert a futó parkolt állapota a CPU.
 - **Ha mégis újratölt:** a `needsReload` megnevezi az okot (`needsReloadWhy`: context shift, dualbuf-beállítások, adapterek, projektorok, futóopciók, nem válaszol). Ilyen kérésnél a napló kiírja: „the CPU request cannot use the model's instance, the model is loaded again”, az okkal együtt.
 - **Ha a futó közben eltűnt:** az ilyen kérés a `load` elején CPU-s betöltésre vált, és ezt is kiírja („the model's GPU instance is gone, the CPU request loads the model on the CPU”).
