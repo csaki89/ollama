@@ -48,6 +48,16 @@ func (db *dualbufLoad) movesInProcess() bool {
 	return db != nil && db.placement != "" && db.placement != multimodel.DeviceCPU && len(db.tiers) > 1
 }
 
+// servedBy: a CPU request served by the model's GPU instance (parked, or parking for it) takes that instance's placement and
+// device list, so it is the same runner to the scheduler (the fingerprint has the list: a request with only the CPU on it
+// was another runner, and the model was loaded again; DECISIONS 146)
+func (db *dualbufLoad) servedBy(inst *dualbufLoad) {
+	db.placement = inst.placement
+	db.firstDevice = inst.firstDevice
+	db.tiers = slices.Clone(inst.tiers)
+	db.viaParked = true
+}
+
 // keepsParkCopies: the load keeps pinned GPU-format host copies of its GPU weights (llama-server --park): for the
 // in-process moves, and for swap with keep_in_ram pinned.
 func (db *dualbufLoad) keepsParkCopies() bool {
@@ -193,16 +203,13 @@ func (s *Scheduler) dualbufPrepare(ctx context.Context, m *Model, requestOpts ma
 				if pr := s.dualbufParkedFor(m); pr != nil {
 					// the parked GPU instance runs it on the CPU, without a reload
 					if lm := pr.model.Load(); lm != nil && lm.dualbuf != nil {
-						db.placement = lm.dualbuf.placement
-						db.viaParked = true
+						db.servedBy(lm.dualbuf)
 						slog.Info("dualbuf: the CPU request runs on the parked instance", "model", name, "instance", db.placement)
 					}
 				} else if lr := s.dualbufMovableFor(m); lr != nil {
 					// the GPU instance parks first and runs it on the CPU in its process (with its K/V), no reload
-					lm := lr.model.Load()
-					db.placement = lm.dualbuf.placement
-					db.viaParked = true
-					slog.Info("dualbuf: the CPU request parks the model's GPU instance and runs there", "model", name, "instance", db.placement)
+					db.servedBy(lr.model.Load().dualbuf)
+					slog.Info("dualbuf: the CPU request is for the model's GPU instance: it parks there and runs on the CPU", "model", name, "instance", db.placement)
 				} else {
 					opts.NumGPU = 0
 				}
@@ -298,11 +305,24 @@ func (s *Scheduler) dualbufCardFree(gpus []ml.DeviceInfo) {
 // dualbufCardVRAM is the card's own count (a test replaces it).
 var dualbufCardVRAM = multimodel.CardVRAM
 
+// dualbufInstanceGone: a CPU request for the model's GPU instance (park it, run there) comes to a load only when that
+// instance is gone (unloaded meanwhile): it loads the model on the CPU, and the log says so, not that it parks (DECISIONS 146).
+func dualbufInstanceGone(req *LlmRequest) {
+	if req == nil || req.model == nil || req.model.dualbuf == nil || !req.model.dualbuf.viaParked {
+		return
+	}
+	db := req.model.dualbuf
+	slog.Info("dualbuf: the model's GPU instance is gone, the CPU request loads the model on the CPU", "model", dualbufModelName(req.model), "instance", db.placement)
+	db.viaParked = false
+	db.placement = multimodel.DeviceCPU
+	req.opts.NumGPU = 0
+}
+
 // dualbufPlacementGPUs picks the device the request was placed on from the discovered devices.
 func (s *Scheduler) dualbufPlacementGPUs(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, predicted uint64) ([]ml.DeviceInfo, api.Options) {
 	db := req.model.dualbuf
 	opts := req.opts
-	if db.placement == multimodel.DeviceCPU {
+	if db.placement == multimodel.DeviceCPU || opts.NumGPU == 0 {
 		opts.NumGPU = 0
 		return []ml.DeviceInfo{}, opts
 	}

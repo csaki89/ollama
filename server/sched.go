@@ -595,6 +595,7 @@ func (pending *LlmRequest) useLoadedRunner(runner *runnerRef, finished chan *Llm
 // load creates a new model based on req and loads it. If requireFull is true then the model must be loaded fully onto GPUs
 // (if any). Returns whether the scheduler needs to evict a model to make this one fit.
 func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, requireFull bool) bool {
+	dualbufInstanceGone(req)
 	if s.dualbufRoom(req, systemInfo, gpus) {
 		return true
 	}
@@ -1507,6 +1508,16 @@ func (runner *runnerRef) unload() {
 }
 
 func (runner *runnerRef) needsReload(ctx context.Context, req *LlmRequest) bool {
+	why := runner.needsReloadWhy(ctx, req)
+	if why != "" && req.model != nil && req.model.dualbuf != nil && req.model.dualbuf.viaParked {
+		// dual-buffer fork: a CPU request meant for the model's GPU instance (park, run there) is loaded again after all: why
+		slog.Info("dualbuf: the CPU request cannot use the model's instance, the model is loaded again", "model", dualbufModelName(req.model), "reason", why)
+	}
+	return why != ""
+}
+
+// needsReloadWhy is needsReload with its reason ("" without a reload).
+func (runner *runnerRef) needsReloadWhy(ctx context.Context, req *LlmRequest) string {
 	slog.Debug("evaluating already loaded", "model", schedulerModelKey(req.model))
 	runner.refMu.Lock()
 	defer runner.refMu.Unlock()
@@ -1517,7 +1528,7 @@ func (runner *runnerRef) needsReload(ctx context.Context, req *LlmRequest) bool 
 	}
 
 	if runner.Options == nil {
-		return true
+		return "no options"
 	}
 
 	// Don't reload runner if num_gpu=-1 was provided
@@ -1537,30 +1548,40 @@ func (runner *runnerRef) needsReload(ctx context.Context, req *LlmRequest) bool 
 		optsExisting.NumGPU = -1
 		optsNew.NumGPU = -1
 	}
+	if req.model != nil && req.model.dualbuf != nil && req.model.dualbuf.viaParked {
+		// dual-buffer fork: num_gpu 0 served by the model's GPU instance parked (DECISIONS 146): the CPU is that instance's
+		// parked state, not another runner
+		optsNew.NumGPU = optsExisting.NumGPU
+	}
 
 	contextShift := req.contextShift
 	if req.model.ModelPath != "" {
 		contextShift = resolveContextShift(req.shift, req.model)
 	}
 	if runner.contextShift != contextShift {
-		return true
+		return "context shift"
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	loaded := runner.model.Load()
 	if loaded != nil && dualbufFingerprint(loaded) != dualbufFingerprint(req.model) {
-		return true
+		return "dualbuf settings"
 	}
-	if loaded == nil ||
-		!reflect.DeepEqual(loaded.AdapterPaths, req.model.AdapterPaths) || // have the adapters changed?
-		!reflect.DeepEqual(loaded.ProjectorPaths, req.model.ProjectorPaths) || // have the projectors changed?
-		(!loaded.IsMLX() && !reflect.DeepEqual(optsExisting, optsNew)) || // have the runner options changed?
-		runner.llama.Ping(ctx) != nil {
-		return true
+	switch {
+	case loaded == nil:
+		return "no model"
+	case !reflect.DeepEqual(loaded.AdapterPaths, req.model.AdapterPaths): // have the adapters changed?
+		return "adapters"
+	case !reflect.DeepEqual(loaded.ProjectorPaths, req.model.ProjectorPaths): // have the projectors changed?
+		return "projectors"
+	case !loaded.IsMLX() && !reflect.DeepEqual(optsExisting, optsNew): // have the runner options changed?
+		return "runner options"
+	case runner.llama.Ping(ctx) != nil:
+		return "not answering"
 	}
 
-	return false
+	return ""
 }
 
 // Free memory reporting on GPUs can lag for a while even after the runner

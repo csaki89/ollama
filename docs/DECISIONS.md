@@ -238,3 +238,41 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - `TestDualbufLoadTiming` (a sor config mellett megjelenik, config nélkül és Load-idő nélkül nem).
 - `TestDualbufPatchLoadTiming` (a mérősorok a patchben).
 - A fejléc-teszt a fork `a938bef3f`-t várja.
+
+## A num_gpu: 0 kérés a meglévő futón (park, nem újratöltés)
+
+146. **A `num_gpu: 0` kérés a modell betöltött GPU-s futóját parkolja, és a CPU-n azon számol (a projektorral együtt); a következő GPU-s kérés unparkkal jön vissza.**
+
+(a) **A mért eset:**
+- Egy NAS-futásban (qwen3.6:27b, eszközlista: egy GPU és a `cpu`) a napló azt írta: „the CPU request parks the model's GPU instance and runs there”.
+- Utána mégis új futó indult, a projektor offload nélkül, a betöltés 24,4 s volt. A következő normál kérés ismét újratöltött (44,0 s), unpark helyett.
+- Közben megjelent egy téves WARN: „the placed device is not among the discovered GPUs”.
+
+(b) **Az okok:**
+- A `dualbufPrepare` a `num_gpu: 0` kérésnél az eszközlistát `[cpu]`-ra cserélte. A parkolt útvonal (`viaParked`) ezt a listát hagyta a kérésen. A `dualbufFingerprint` viszont a listát is tartalmazza, ezért a futó (`[GPU, cpu]`) és a kérés (`[cpu]`) ujjlenyomata eltért, és a `needsReload` újratöltést kért.
+- A `needsReload` ugyanígy eltérésnek vette a `num_gpu: 0`-t a futó opcióihoz képest.
+- Az újratöltés a GPU-s elhelyezéssel, de `num_gpu: 0`-val ment. Ilyenkor a scheduler üres GPU-listát ad, ezért jött a WARN.
+- A naplósor a döntés előtt íródott, és nem mondta meg, hogy végül újratöltés lett.
+
+(c) **A javítás:**
+- **Ugyanaz a futó:** a parkolt (vagy parkolandó) futóra irányított CPU-kérés a futó elhelyezését, eszközlistáját és első eszközét kapja (`servedBy`), így a scheduler szemében ugyanaz a futó.
+- **A `num_gpu` nem eltérés:** az ilyen kérésnél a `needsReload` nem veszi eltérésnek a `num_gpu`-t, mert a futó parkolt állapota a CPU.
+- **Ha mégis újratölt:** a `needsReload` megnevezi az okot (`needsReloadWhy`: context shift, dualbuf-beállítások, adapterek, projektorok, futóopciók, nem válaszol). Ilyen kérésnél a napló kiírja: „the CPU request cannot use the model's instance, the model is loaded again”, az okkal együtt.
+- **Ha a futó közben eltűnt:** az ilyen kérés a `load` elején CPU-s betöltésre vált, és ezt is kiírja („the model's GPU instance is gone, the CPU request loads the model on the CPU”).
+- **A téves WARN:** `num_gpu: 0`-nál a `dualbufPlacementGPUs` mindig a CPU-t választja, nem a WARN-t.
+- **A naplósor:** „the CPU request is for the model's GPU instance: it parks there and runs on the CPU”. A park maga a meglévő „model parked in process” sor.
+
+(d) **Változatlan:**
+- A park, az unpark, a move és a demote mindent vagy semmit módon megy, ugyanazon az úton, mint eddig.
+- A K/V és a rekurrens állapot megmarad.
+- A park után a runtime-on kívül semmi nem marad a kártyán.
+- A projektor helyben parkol.
+
+(e) **Tesztek:**
+- `TestDualbufNumGPUZeroParksTheLoadedRunner`: a valódi úton, a `dualbufPrepare`-től indulva: azonos ujjlenyomat, nincs újratöltés, park; a következő kérés ugyanazt a futót unparkolja; nincs WARN és nincs „loaded again” sor.
+- `TestDualbufNumGPUZeroInstanceGone`: az eltűnt futó és az újratöltés okának naplózása.
+
+(f) **Mérendő a NAS-on:** ugyanaz a három lépés: egy normál kérés, egy `num_gpu: 0` kérés, majd újra egy normál kérés. A várt eredmény:
+- A 2. lépésnél „model parked in process”, és nincs új „dualbuf effective settings” sor és nincs „disabling multimodal projector offload”.
+- A 3. lépésnél „model unparked”, kb. 1 s.
+- A WARN nem jelenik meg.
