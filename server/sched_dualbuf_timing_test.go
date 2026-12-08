@@ -18,10 +18,11 @@ func TestDualbufLoadTiming(t *testing.T) {
 
 	// without a dualbuf.yaml: the stock log, no line
 	none := dualbufTestScheduler(t, "")
+	buf.Reset() // the config load logs its own line
 	now := time.Now()
 	req := &LlmRequest{model: &Model{ShortName: "m:latest"}, dualbufArrived: now.Add(-50 * time.Second), dualbufLoadStart: now.Add(-48 * time.Second)}
 	none.dualbufLoadTiming(req)
-	if buf.Len() != 0 {
+	if strings.Contains(buf.String(), "load timing") {
 		t.Fatalf("logged without a config: %s", buf.String())
 	}
 
@@ -31,6 +32,7 @@ default:
 devices:
   gpu0: { backend: rocm, match: "aa:00.0", max_running: 1 }
 `)
+	buf.Reset()
 	s.dualbufLoadTiming(req)
 	out := buf.String()
 	if !strings.Contains(out, "dualbuf: load timing") || !strings.Contains(out, "before_load=2s") || !strings.Contains(out, "load=48") {
@@ -39,7 +41,7 @@ devices:
 
 	buf.Reset()
 	s.dualbufLoadTiming(&LlmRequest{model: &Model{ShortName: "m:latest"}, dualbufArrived: now})
-	if buf.Len() != 0 {
+	if strings.Contains(buf.String(), "load timing") {
 		t.Fatalf("logged without a Load start: %s", buf.String())
 	}
 }
