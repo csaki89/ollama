@@ -1,0 +1,23 @@
+the compat load ops in the single-read load of the dual-buffer fork (patch 003, fork DECISIONS 69)
+
+The fork's llama_model_loader::load_data_override is empty; here it calls the compat layer's
+load ops (maybe_load_text_tensor), which the old load calls from load_all_data (patch 001).
+The single-read load calls it once per weight, in place of the file read; every other
+instance of the weight is made from its result. Must be applied after 003.
+
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index dcde994ef..b17108d20 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -2180,9 +2180,8 @@ struct llama_load_upload {
+ } // namespace
+ 
+ bool llama_model_loader::load_data_override(ggml_tensor * t, size_t offs) {
+-    GGML_UNUSED(t);
+-    GGML_UNUSED(offs);
+-    return false;
++    // ollama-dualbuf: the compat layer's load ops (the old load calls them from load_all_data, patch 001)
++    return llama_ollama_compat::maybe_load_text_tensor(this, t, offs);
+ }
+ 
+ bool llama_model_loader::load_all_data_once(

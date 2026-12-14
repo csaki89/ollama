@@ -306,3 +306,28 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - `grep "moe_stats: .*summary"`: a prompt és a generálás top 10/20/30% átlaga, és főleg az `on the top 10/20/30% of the run before it`.
 - A rétegsorokból bármely b-re kiszámolható a H(b).
 - Bekapcsolva a sebesség nem jellemző, a callback minden MoE-réteg után megáll.
+
+148. **Gyorsabb hideg betöltés: minden súly egyszer jön a fájlból, a többi példánya memóriából készül; párhuzamos repack; a host-pufferek foglalása az olvasással átfedve.**
+
+(a) **Kérés:** a hideg betöltés (első betöltés és kilakoltatás utáni újratöltés) gyorsítása. A NAS-napló `load timing` sorai szerint egy 30B MoE modell 58 s alatt töltődött be: a súlyokat kétszer olvasta (a rögzített `ROCm_Host` másolatba és a `CPU_REPACK`-be, kb. 38,6 GiB egy kb. 19 GB-os modellhez), a repack (kb. 12 s) egy szálon ment, a rögzített foglalás (16 GB, kb. 10 s) a betöltés előtt, és a pufferek egymás után töltődtek. A park/unpark nem érintett.
+
+(b) **Változás:** patch 003 a fork `3b51b2fc0` commitjából (fork DECISIONS 69), új patch 005.
+- **Egyszeri olvasás:** a betöltő súlyonként (név, típus, méret) csoportosítja a példányokat. Ha van eredeti formátumú host-példány (a rögzített dual-, flex-host- vagy park-másolat, egy `CPU`-iker), a fájl abba olvas, és a többi példány ebből készül: a repack és a host-másolat munkaszálon, a GPU-ra feltöltés aszinkron, közvetlenül a host-példányból (eszközönként legfeljebb egy feltöltés van úton). Host-példány nélkül a súly egy beolvasó pufferbe jön, és minden példánya abból készül; egy egyedül álló GPU-súly a régi módon, darabonként streamelve megy.
+- **Párhuzamos repack:** a memóriából készülő példányok egy szálkészleten mennek, alapból a hardverszálak számával. A `LLAMA_LOAD_THREADS` felülírja.
+- **Átfedés:** a host-pufferek foglalása háttérszálon megy, ugyanazokkal a darabokkal és elrendezéssel, mint eddig (a rögzített típusnál 4 GiB-os darabok). A betöltés egy tenzor előtt csak a darabját várja meg. Az olvasás, a repack és a GPU-feltöltés párhuzamosan halad.
+- **A rögzített foglalás ideje magában nem csökkent:** a `hipHostMalloc` ideje a meghajtóban van (lapfoglalás, nullázás, rögzítés). A lehetséges módok (saját leképezés + `hipHostRegister`, nagy lapok, a darabok párhuzamos foglalása) a meghajtótól függenek, NAS-mérés nélkül nem igazolhatók. Ezért a foglalás az olvasással átfed; ha a NAS-on a háttérfoglalás hosszabb az olvasásnál, a darabok párhuzamos foglalása a következő lépés.
+- **Kikapcsolás:** `LLAMA_LOAD_ONCE=0` a konténer környezetében a régi betöltést adja vissza (A/B mérés). mmap, `--check-tensors` és a lusta kontextusok mindig a régi utat járják; ezt egy INFO-sor mondja ki az okkal.
+- **Patch 005:** a fork `load_data_override` horga üres; a 005 a compat-réteg load op-jait köti rá (`maybe_load_text_tensor`: a gemma4/qwen3next MoE gate_up összefűzés, a qwen3.5 norm-eltolás). A régi úton ezeket a 001-es horog tenzoronként hívja, és az op-ot az első példány elveszi: a további példányok (dual-, park-másolat) a fájl nyers bájtjait kapták. Az új úton a horog a súly egyetlen olvasása helyett fut, és minden példány az átalakított bájtokat kapja.
+- Az Ollama Go-kódja nem változott: a környezeti változók a runnerig eljutnak, a compose-fájl változatlan.
+
+(c) **Ami nem változott:** a betöltött bájtok minden puffertípusban (a compat load op-os súlyok kivételével, lásd fent), a pufferek elrendezése és mérete, a `model buffer size` sorok (a RAM-terv bemenete), a park/unpark, a demote és a flex futásidejű repackje, a `park_leftover_check`. A csúcs RAM dual-buffer + park mellett nem nő, mert minden súlynak van host-példánya, és beolvasó puffer nem kell. Host-példány nélkül repackelt súlyoknál (dual-buffer nélkül, vagy a RAM-őr host-másolat nélküli flexénél) a beolvasó pufferek egyszerre legfeljebb 512 MiB-ot tartanak (vagy a legnagyobb ilyen súlyt), ennyivel többet, mint a régi egyetlen puffer.
+
+(d) **Ellenőrzés helyben:**
+- `test-load-once`: egy kis llama-típusú modell (Q4_0, Q4_K, IQ4_NL, Q8_0, Q6_K, F16, F32), CPU-n, másolatokkal és nélkülük, sima olvasással és direct I/O-val, 1, 3 és minden szálon. Minden puffer minden példányának bájtjai (hash) a régi betöltéssel azonosak. A dual-másolatokat CPU-buildön a `LLAMA_TEST_DUAL_CPU_HOST` teszthorog teszi a `CPU` pufferbe.
+- `test-load-plan` (a csoportosítás, a forrás választása, a sorrend, a számok) és `test-alloc` (a darabonkénti foglalás ugyanazt adja) zöld; `test-park-state`, `test-moe-stats` zöld.
+- Laptop, CPU, a teszthorog másolataival: qwen2.5-1.5B Q4_K_M esetén az adat 2080 ms helyett 823 ms, 1,62 GiB helyett 1,04 GiB olvasás; granite-3.1-1b-a400m (MoE) esetén 1753 ms helyett 910 ms. A generált tokenek azonosak.
+- A patchlánc (001, 003, 004, 005) a b12177-re tisztán alkalmazható, és a módosított fájlok (`llama-model-loader.cpp` a compat fejléccel, `llama-model.cpp`, `ggml-backend.cpp`, `ggml-alloc.c`) lefordulnak.
+- `TestDualbufPatchLoadOnce`: a 003 tartalmazza az új utat, a kapcsolót és a teszteket, a 005 a horgot. `go test ./llm` zöld.
+- A ROCm-út (a rögzített pufferek, az aszinkron feltöltés a host-példányból) helyben nem futtatható, először az image-ben és a NAS-on látszik.
+
+(e) **Mérendő a NAS-on** (a NAS-tesztet nem ez a munka írja): egy hideg betöltés a qwen3-coder:30b-vel és a gpt-oss:20b-vel, ugyanez `LLAMA_LOAD_ONCE=0`-val összevetésként. A sorok: `docs/MEMORY-COPIES.md` 5. pont, „Megvalósítva”.

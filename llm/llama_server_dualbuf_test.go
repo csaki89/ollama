@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer cbe12f30e") {
-		t.Fatal("patch 003: the header does not name the fork commit cbe12f30e")
+	if !strings.Contains(header, "dual-buffer 3b51b2fc0") {
+		t.Fatal("patch 003: the header does not name the fork commit 3b51b2fc0")
 	}
 }
 
@@ -740,6 +740,47 @@ func TestDualbufPatchMoEStats(t *testing.T) {
 			if !strings.Contains(hunk, s) {
 				t.Fatalf("patch 003: %s is missing %q", file, s)
 			}
+		}
+	}
+}
+
+// DECISIONS 148: the cold load reads every weight from the file once (fork DECISIONS 69): its other instances are made from
+// memory (the repack and the copies on worker threads, the uploads from the host instance), the host buffers are allocated in
+// the background; LLAMA_LOAD_ONCE=0 gives the old load. Patch 005 hooks the compat layer's load ops into it.
+func TestDualbufPatchLoadOnce(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-model-loader.cpp": {
+			"bool llama_model_loader::load_all_data_once(",
+			"bool llama_model_loader::load_data_override(ggml_tensor * t, size_t offs) {",
+			"if (!load_data_override(t, first.offs)) {",
+			`getenv("LLAMA_LOAD_THREADS")`,
+		},
+		"src/llama-load-plan.h":     {"inline std::vector<llama_load_group> llama_load_plan_make(", "llama_load_plan_order("},
+		"src/llama-model.cpp":       {`getenv("LLAMA_LOAD_ONCE")`, "ml.load_all_data_once(", "load: single read:", "from memory by type", "bg.start();", "ggml_backend_alloc_ctx_tensors_from_buft_cb(it.ctx, it.buft, on_part, &ud)"},
+		"ggml/src/ggml-backend.cpp": {"ggml_backend_buffer_t ggml_backend_buft_alloc_buffer_n_cb(", "cb(cb_ud, buffer, item.first, item.last);"},
+		"tests/test-alloc.cpp":      {"test_buft_alloc_buffer_n_cb_parts"},
+		"tests/test-load-once.cpp":  {"the loaded weights differ from the old load"},
+		"tests/test-load-plan.cpp":  {"the order"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+	b, err := os.ReadFile(filepath.Join("..", "llama", "compat", "005-load-once-compat.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := strings.ReplaceAll(string(b), "\r\n", "\n")
+	for _, s := range []string{
+		"diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp",
+		"+    return llama_ollama_compat::maybe_load_text_tensor(this, t, offs);",
+		"-    return false;",
+	} {
+		if !strings.Contains(p, s) {
+			t.Fatalf("patch 005 is missing %q", s)
 		}
 	}
 }

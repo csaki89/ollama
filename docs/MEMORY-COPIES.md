@@ -1,6 +1,6 @@
-# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147)
+# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148)
 
-Állapot: felmérés, a viselkedés nem változott. Új csak a naplózás (llama.cpp fork DECISIONS 67 és 68, Ollama DECISIONS 145 és 147). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
+Állapot: felmérés; az 5. pont 1–3. gyorsítása megvalósult (DECISIONS 148, fork DECISIONS 69), a többi pont csak naplózás (llama.cpp fork DECISIONS 67 és 68, Ollama DECISIONS 145 és 147). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
 
 ## 1. Hol vannak a súlyok, és hány példányban
 
@@ -172,6 +172,57 @@ A nem redundáns mag a 3. zóna két példánya: a codernél 15,0 GiB (0,87×), 
 - Az Ollama `dualbuf: load timing` sora (`before_load`, `load`) és a „llama-server started in”.
 
 Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
+
+### Megvalósítva: egyszeri olvasás, párhuzamos repack, átfedés (DECISIONS 148)
+
+**Mi változott** (részletesen: DECISIONS 148, fork DECISIONS 69):
+- Minden súly egyszer jön a fájlból: az eredeti formátumú host-példányába (a rögzített dual-, flex-host- vagy park-másolat, egy `CPU`-iker), és a többi példánya ebből készül: a repack és a host-másolat munkaszálon, a GPU-ra aszinkron DMA közvetlenül a host-példányból.
+- Host-példány nélkül a súly egy beolvasó pufferbe jön, és minden példánya abból készül. Egy egyedül álló GPU-súly a régi módon streamelve megy.
+- A repack a hardverszálakon fut (`LLAMA_LOAD_THREADS` felülírja).
+- A host-pufferek (a rögzítettek is) háttérszálon foglalódnak, ugyanazokkal a 4 GiB-os darabokkal. A betöltés egy tenzor előtt csak a darabját várja meg.
+- `LLAMA_LOAD_ONCE=0` a régi betöltést adja vissza.
+
+**Melyik típusnál készül a másolat memóriából:**
+- **Minden típusnál**, mert egy súly minden példánya ugyanazokat a fájlbájtokat kapja. A repack és a GPU-feltöltés a bájtokat ugyanúgy kapja, csak memóriából.
+- A naplóban típusonként látszik: `from memory by type`.
+- Ugyanazzal a névvel más típusú vagy méretű példány saját olvasást kap. Ez nem várt eset, WARN-sor mondja ki darabszámmal és mérettel.
+- **Kivétel nélkül a régi úton marad:** mmap, `--check-tensors` és a lusta (lazy) kontextusok. Ezt INFO-sor mondja ki.
+- **Compat load op-os súlyok** (Ollama-formátumú gemma4, qwen3next, qwen3.5): a patch 005 a horgot az egyetlen olvasás helyére köti, így minden példány az átalakított bájtokat kapja. A régi úton csak az elsőként betöltött kapta meg.
+
+**Várható hatás a NAS-on mért tételekre** (becslés a felmérés számaiból, coder / gpt-oss):
+
+| Tétel | Eddig | Várhatóan |
+|---|---|---|
+| Fájlolvasás | 38,6 / 27,6 GiB | kb. 17,3 / 12,8 GiB, a fájlméret: dual-buffer + park mellett minden súlynak van host-példánya |
+| `CPU_REPACK` második olvasása | kb. 9 s (coder) | elmarad |
+| Repack | kb. 12 / 3,3 s, egy szálon | a szálak között elosztva, az olvasással párhuzamosan: várhatóan nem nyújtja a betöltést |
+| Rögzített foglalás | kb. 10 / 6,8 s a betöltés előtt | a háttérben, az olvasással átfedve. A betöltés csak az első 4 GiB-os darabra vár (kb. 2,5 s), utána a kettő együtt halad: az idő kb. max(foglalás, olvasás) |
+| Átfedés | nincs: a `data` a pufferidők összege | a pufferek `total` értéke átfed, a `data` a leghosszabb ág |
+
+- **Összesen:** a coder súlyainak betöltése a foglalás, a kétszeri olvasás és a repack összegéből kb. a foglalás és az egyszeri olvasás közül a nagyobb, plusz 2–3 s lesz.
+- **Nagyságrend:** ha az olvasás tempója a mért kb. 1,4 GiB/s, ez kb. 15 s a korábbi kb. 45–50 s helyett.
+- A fit, a kontextus és a warmup nem változik.
+- **A rögzített foglalás ideje magában nem csökkent:** a meghajtóban van, és a csökkentés módjai NAS-mérés nélkül nem igazolhatók (DECISIONS 148 (b)).
+
+**RAM:**
+- Dual-buffer + park mellett a csúcs nem nő: beolvasó puffer nem kell, a pufferek ugyanazok, csak más időpontban foglalódnak.
+- Host-példány nélkül repackelt súlyoknál a beolvasó pufferek egyszerre legfeljebb 512 MiB-ot tartanak (vagy a legnagyobb ilyen súlyt).
+- A tényleges csúcsot a `read buffers at most` mutatja.
+
+**A NAS-mérés sorai:**
+- **`load_tensors: load: single read (...)`:** az új út fut. Ha helyette `load: every instance from the file (<ok>)` jön, akkor a régi.
+- **`load_tensors: load timing: <puffer> ... alloc X ms + Y ms bg, file read ... (… from the file, … from memory), set …, upload wait …, total …`:**
+  - a `ROCm_Host` `+ Y ms bg` értéke a háttérben futott rögzítés;
+  - a `CPU_REPACK` `from memory` értéke a memóriából készült repack, a `set` pedig a szálakon összegzett repackidő;
+  - a `ROCm0` `upload wait` a DMA;
+  - a `total` a puffer első és utolsó tenzora közti idő.
+- **`load_tensors: load timing: <puffer> from memory by type: …`:** típusonként.
+- **`load_tensors: load timing: placement and tensors …, buffer allocation … (+ … ms in the background, during the data), data … (… GiB from the file, read …; … GiB from memory, set … on N threads)`:** a `data` a fő szám.
+- **`load_tensors: load: single read: … GiB from the file, … GiB made from memory (…), N read again, read buffers at most … MiB`:** a `read again` várhatóan 0.
+- **WARN-ok, várhatóan nincsenek:**
+  - `read from the file again`;
+  - `was allocated as`: a rögzítés nem sikerült, lapozható memória lett.
+- **A/B:** ugyanez `LLAMA_LOAD_ONCE=0`-val. A `load timing: load_tensors` és az Ollama `dualbuf: load timing` `load` értéke a két futásban.
 
 ## 6. A MoE-expertek használata
 
