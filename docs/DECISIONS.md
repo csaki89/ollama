@@ -354,3 +354,17 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - Laptop, llama-server, granite (24 MoE-réteg, 32 expert, 8 használt), két kérés: egy `placement`, egy warmup- és négy `phase` sor, minden összeg egyezik, a szöveg be- és kikapcsolva azonos.
 - A patchlánc (001, 003, 004, 005) a b12177-re tisztán alkalmazható. `TestDualbufPatchMoETrace`, `go test ./llm` zöld.
 - A park/unpark és a flex utáni elhelyezési sor GPU-t kíván, helyben nem futott.
+
+150. **A MoE trace generálási ablakai (a 149-es kiegészítése, mérő mód).**
+
+(a) **Kérés:** az ablakonként alkalmazkodó expert-cache stratégiák (N tokenenként cserélő, felejtő számlálós cache) utólagos szimulálhatósága; ehhez a generálás számlálói időbeli bontásban is kellenek.
+
+(b) **Változás:** patch 003 a fork `7ee51d7ef` commitjából (fork DECISIONS 71).
+- `LLAMA_MOE_TRACE_WINDOW=<tokenek>` (alapból 32; `0`: nincs ablaksor) a `LLAMA_MOE_TRACE` mellett.
+- Új `window` sortípus: a generálás ablakonként, a kérésen belüli sorszámmal (`window`), az ablakmérettel (`size`), az első és utolsó ubatch idejével (`t0`, `t`), és ugyanazokkal az összekötő mezőkkel, mint a `phase` sor (`pid`, `ctx`, `slot`, `task`, `placements`). Az utolsó ablak csonka, a tényleges tokenszámmal.
+- A `phase` sor változatlan; rétegenként és expertenként egy kérés ablakainak összege a generálási `phase` sor.
+- A formátum és az elemzés: `docs/MEMORY-COPIES.md` 6. pont, „Nyers adatok fájlba”.
+
+(c) **Ára:** szinkron nem jön hozzá; a számokat ugyanaz a callback-olvasás adja. Ubatch-enként egy időbélyeg, ablakonként egy másolat a számlálókról. Kikapcsolt trace-nél semmi nem változik.
+
+(d) **Ellenőrzés helyben:** `test-moe-trace` alapértelmezett, 2-es és 0-s ablakmérettel (az ablakok száma, sorszáma, a csonka utolsó ablak, az azonosítók, az időrend, az ablakok összege = a generálási `phase` sor; a logitok mindhárom esetben azonosak a trace nélkülivel), `test-moe-stats` zöld, a llama-server lefordul, a patchlánc (001, 003, 004, 005) a b12177-re tisztán alkalmazható, `TestDualbufPatchMoETrace` és `go test ./llm` zöld.

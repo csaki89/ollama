@@ -1,4 +1,4 @@
-# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148; a MoE nyers adatai fájlba: DECISIONS 149)
+# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148; a MoE nyers adatai fájlba: DECISIONS 149, 150)
 
 Állapot: felmérés; az 5. pont 1–3. gyorsítása megvalósult (DECISIONS 148, fork DECISIONS 69), a többi pont csak naplózás (llama.cpp fork DECISIONS 67 és 68, Ollama DECISIONS 145 és 147). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
 
@@ -299,9 +299,9 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
 - **Ha jóval fölötte** (például 10%-nál legalább 20%): a fenti táblázat szerint a CPU-rész 11–25%-kal csökkenhet. Először a MoE-cache-t érdemes kipróbálni, mert csak egy kapcsoló és a zónaterv; a 2. pont csak utána.
 - **Bármelyik b-re:** a rétegsorok expertenkénti számaiból tetszőleges b-re kiszámolható a H(b).
 
-### Nyers adatok fájlba (DECISIONS 149, fork DECISIONS 70; mérő mód, alapból ki van kapcsolva)
+### Nyers adatok fájlba (DECISIONS 149 és 150, fork DECISIONS 70 és 71; mérő mód, alapból ki van kapcsolva)
 
-- **Bekapcsolás:** `LLAMA_MOE_TRACE=<fájl>` a konténer környezetében; a fájl a konténerben írható helyen legyen (például egy kötet alatt). Üres vagy `0`: ki. Mellette a `LLAMA_MOE_STATS=1` is mehet, az összesítője változatlan.
+- **Bekapcsolás:** `LLAMA_MOE_TRACE=<fájl>` a konténer környezetében; a fájl a konténerben írható helyen legyen (például egy kötet alatt). Üres vagy `0`: ki. `LLAMA_MOE_TRACE_WINDOW=<tokenek>` a generálási ablakok mérete (alapból 32, `0`: nincs ablaksor). Mellette a `LLAMA_MOE_STATS=1` is mehet, az összesítője változatlan.
 - **Formátum:** JSON lines (`"v":1`), hozzáfűzve. Minden sorban: `type`, `t` (unix ms), `pid` (a runner folyamata), `ctx` (a folyamaton belüli kontextus-sorszám).
 - **`placement` sor** (a betöltés után; park, unpark, move után; és ha egy ubatch előtt az elhelyezés változott; csak ha eltér az előzőtől):
   - `seq` (folyamatonként növő sorszám), `reason` (`load`, `park`, `unpark`, `move`, `change`, `parked`), `parked`;
@@ -314,10 +314,23 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
   - `placements`: a fázis alatt érvényes `placement` sorok `seq` értékei (ugyanabból a `pid`-ből és `ctx`-ből); egynél több, ha a kérés közben változott;
   - `layers` (a MoE-rétegek indexei), `layer_tokens` (rétegenként a routolt tokenek), `n_used` (rétegenként a tokenenkénti expertszám), `sel` (rétegenként `n_expert` szám: hányszor választották az adott expertet).
   - Rétegenként `sum(sel[i]) = layer_tokens[i] × n_used[i]`.
+- **`window` sor** (DECISIONS 150, fork DECISIONS 71): a generálás időbeli bontása, `LLAMA_MOE_TRACE_WINDOW` tokenes ablakokban (alapból 32; `0`: nincs ablaksor).
+  - Ugyanaz, mint a `generation` `phase` sor (`model`, `slot`, `task`, `phase` = `generation`, `tokens`, `placements`, `layers`, `layer_tokens`, `n_used`, `sel`), és még:
+    - `window`: az ablak sorszáma a kérésen belül, 0-tól;
+    - `size`: a beállított ablakméret;
+    - `t0` és `t`: az ablak első és utolsó generálási ubatch-ének ideje (unix ms).
+  - Az utolsó ablak csonka, a `tokens` mindig a tényleges szám. Párhuzamos slotoknál egy ablak a méretnél valamivel több tokent is tartalmazhat.
+  - Egy kérés ablaksorai a kérés `phase` sorai előtt íródnak, mert a slot és a task csak a kérés végén ismert.
+  - Rétegenként és expertenként egy kérés ablakainak `sel`-összege a `generation` `phase` sor `sel`-je, a `layer_tokens` összege annak `layer_tokens`-e.
+  - Többletköltség nincs: a számokat ugyanaz az olvasás adja, mint a `phase` sorét, szinkron nem jön hozzá.
 - **Példa** (a teszt kis modelljéből, 2 réteg, 8 expert, 2 használt; a valódi soroknál a `sel` rétegenként 128 vagy 32 szám):
 
 ```json
 {"type":"phase","v":1,"t":1797443237852,"pid":1484,"ctx":1,"model":"7f5e277c3cbea28a","slot":0,"task":1,"phase":"prompt","tokens":9,"placements":[1],"layers":[0,1],"layer_tokens":[9,1],"n_used":[2,2],"sel":[[0,1,4,6,1,0,6,0],[0,1,0,0,0,0,0,1]]}
+```
+
+```json
+{"type":"window","v":1,"t":1797452393387,"t0":1797452393387,"pid":30340,"ctx":1,"model":"7f5e277c3cbea28a","slot":0,"task":1,"phase":"generation","window":0,"size":32,"tokens":3,"placements":[1],"layers":[0,1],"layer_tokens":[3,3],"n_used":[2,2],"sel":[[2,1,1,0,1,0,0,1],[1,0,0,2,1,0,2,0]]}
 ```
 
 - **Méret:** egy coder-sor (48 réteg × 128 szám) kb. 15–25 kB, egy kérés két sor; egy `placement` sor kb. 10–15 kB.
@@ -329,4 +342,10 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
 - **A mostani GPU-rész:** egy réteg expertjei a `placement` szerint vagy a GPU-n vannak, vagy nem (`mixed` csak átmenetben). Egy kérés generálásának GPU-n futó része = a `gpu` rétegek `sel` összege / az összes `sel`.
 - **Meleg halmaz kiértékelése:** rétegenként a korábbi kérések (`sel` összege) top-k expertje legyen a halmaz, és a későbbi kérések `sel`-jéből mért találati arány a mintán kívüli H. A VRAM-igény rétegenként k × `expert_bytes`; ezt a flex-sávban tartott egész rétegekkel (`exps_bytes`) kell összevetni ugyanannyi VRAM mellett. A kérésen belüli top-rész kis mintán felfelé torzít (lásd fent).
 - **Párhuzamos slotok:** egy ubatch több slot tokenjeit is viheti; a számok ilyenkor annak a slotnak a sorába kerülnek, amelyik előbb zárja a kérését. Az Ollama alapból egy slotot használ.
+- **Ablakonként alkalmazkodó cache szimulálása** (`window` sorok):
+  - egy kérés ablakai a (`pid`, `ctx`, `task`) szerint, a `window` sorrendjében adják a generálás időbeli menetét;
+  - egy N tokenenként cserélő cache-nél az i. ablakban a GPU-n lévő halmaz az előző ablak(ok) top-k-ja, a találat az i. ablak `sel`-jéből mérhető;
+  - egy felejtő számlálós cache-nél a számláló ablakonként szorzódik egy csillapítással, majd hozzáadódik az ablak `sel`-je;
+  - a csere ára ablakonként a lecserélt expertek száma × `expert_bytes`; a `t0`–`t` különbség az ablak generálási ideje (mérő módban, tehát lassítva).
+  - Az ablakméretnél finomabb bontás nem állítható elő utólag; kisebb `LLAMA_MOE_TRACE_WINDOW` több sort ad (egy coder-sor kb. 15–25 kB).
 - **Mérő mód:** bekapcsolva a sebesség nem a szokásos (rétegenként szinkron), ilyenkor a sebességet nem mérjük.

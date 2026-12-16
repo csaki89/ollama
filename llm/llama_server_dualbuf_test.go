@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer b4f9fb45b") {
-		t.Fatal("patch 003: the header does not name the fork commit b4f9fb45b")
+	if !strings.Contains(header, "dual-buffer 7ee51d7ef") {
+		t.Fatal("patch 003: the header does not name the fork commit 7ee51d7ef")
 	}
 }
 
@@ -746,15 +746,15 @@ func TestDualbufPatchMoEStats(t *testing.T) {
 
 // DECISIONS 149: the MoE expert trace (fork DECISIONS 70) with LLAMA_MOE_TRACE=<file> only: the raw counts per request and
 // phase and the expert placement as JSON lines, the server reports at the end of a request, the warmup on a line of its own,
-// the fit probes write nothing
+// the fit probes write nothing; DECISIONS 150: the generation also in windows of LLAMA_MOE_TRACE_WINDOW tokens (fork DECISIONS 71)
 func TestDualbufPatchMoETrace(t *testing.T) {
 	for file, wants := range map[string][]string{
-		"src/llama-context.cpp":           {`getenv("LLAMA_MOE_TRACE")`, "!model.no_alloc()", "if (moe_stats_on || moe_trace_fd >= 0) {", `moe_trace_placement("load");`, `ctx->moe_trace_placement(park ? "park" : "unpark");`, `moe_trace_placement(parked ? "parked" : "change");`, "O_APPEND"},
-		"src/llama-moe-trace.h":           {`"{\"type\":\"placement\",\"v\":1,\"t\":"`, `"{\"type\":\"phase\",\"v\":1,\"t\":"`, `\"sel\":[`},
+		"src/llama-context.cpp":           {`getenv("LLAMA_MOE_TRACE")`, "!model.no_alloc()", "if (moe_stats_on || moe_trace_fd >= 0) {", `moe_trace_placement("load");`, `ctx->moe_trace_placement(park ? "park" : "unpark");`, `moe_trace_placement(parked ? "parked" : "change");`, "O_APPEND", `getenv("LLAMA_MOE_TRACE_WINDOW")`, "moe_trace_window_close();"},
+		"src/llama-moe-trace.h":           {`"{\"type\":\"placement\",\"v\":1,\"t\":"`, `"{\"type\":\"phase\",\"v\":1,\"t\":"`, `\"sel\":[`, `"{\"type\":\"window\",\"v\":1,\"t\":"`},
 		"tools/server/server-context.cpp": {"llama_moe_trace_report(ctx_tgt, id, task ? task->id : -1);", "llama_moe_stats_report(ctx_tgt,"},
 		"common/common.cpp":               {"llama_moe_trace_report(lctx, -1, -1);"},
 		"include/llama.h":                 {"LLAMA_API void llama_moe_trace_report(struct llama_context * ctx, int32_t slot, int32_t task);"},
-		"tests/test-moe-trace.cpp":        {"sum == lt * k", "ref == got"},
+		"tests/test-moe-trace.cpp":        {"sum == lt * k", "ref == got", "the windows add up to the phase line", `"LLAMA_MOE_TRACE_WINDOW", win`},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {
