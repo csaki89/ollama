@@ -1,4 +1,4 @@
-# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148)
+# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148; a MoE nyers adatai fájlba: DECISIONS 149)
 
 Állapot: felmérés; az 5. pont 1–3. gyorsítása megvalósult (DECISIONS 148, fork DECISIONS 69), a többi pont csak naplózás (llama.cpp fork DECISIONS 67 és 68, Ollama DECISIONS 145 és 147). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
 
@@ -298,3 +298,35 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
 - **Ha közel 10/20/30%:** az eloszlás a kéréseken át egyenletes, a rögzített meleg halmaz nem hoz semmit. A MoE-cache csak akkor, ha a kérésen belüli top-rész nagy (a beszélgetésen belül van melegség), és a találati arány a fenti küszöb fölött van.
 - **Ha jóval fölötte** (például 10%-nál legalább 20%): a fenti táblázat szerint a CPU-rész 11–25%-kal csökkenhet. Először a MoE-cache-t érdemes kipróbálni, mert csak egy kapcsoló és a zónaterv; a 2. pont csak utána.
 - **Bármelyik b-re:** a rétegsorok expertenkénti számaiból tetszőleges b-re kiszámolható a H(b).
+
+### Nyers adatok fájlba (DECISIONS 149, fork DECISIONS 70; mérő mód, alapból ki van kapcsolva)
+
+- **Bekapcsolás:** `LLAMA_MOE_TRACE=<fájl>` a konténer környezetében; a fájl a konténerben írható helyen legyen (például egy kötet alatt). Üres vagy `0`: ki. Mellette a `LLAMA_MOE_STATS=1` is mehet, az összesítője változatlan.
+- **Formátum:** JSON lines (`"v":1`), hozzáfűzve. Minden sorban: `type`, `t` (unix ms), `pid` (a runner folyamata), `ctx` (a folyamaton belüli kontextus-sorszám).
+- **`placement` sor** (a betöltés után; park, unpark, move után; és ha egy ubatch előtt az elhelyezés változott; csak ha eltér az előzőtől):
+  - `seq` (folyamatonként növő sorszám), `reason` (`load`, `park`, `unpark`, `move`, `change`, `parked`), `parked`;
+  - `model`: `id` (16 hex jegy, a név, arch, leírás, paraméterszám és méret hash-e: újratöltés után ugyanaz), `name` (`general.name`), `arch`, `desc`, `params`, `bytes`;
+  - `n_layer`, `n_expert`, `n_expert_used`, `moe_layers`; `other` (a rétegeken kívüli tenzorok: `bytes`, `on`, `buft`);
+  - `layers[]`, rétegenként: `il`, `moe`, `n_used`, `exps_on` (`gpu`, `cpu`, `mixed`), `exps_buft` (puffertípusok, pl. `ROCm0`, `CPU_REPACK`, `ROCm_Host` parkolva), `host_copy` (az eredeti formátumú host-másolatok puffertípusai: dual-buffer, levett flex-réteg), `flex` (`layer`, `exps`, `none`), `n_expert`, `expert_bytes` (egy expert mindhárom mátrixa), `exps_bytes`, `rest_on`, `rest_buft`, `rest_bytes` (a réteg többi része: attention, normák, router, shared expert).
+  - A `cpu` minden host-oldali puffert jelent (sima, rögzített, repackelt); a pontos fajtát a `*_buft` mondja meg.
+- **`phase` sor** (kérésenként és fázisonként egy; a szerver a kérés végén írja):
+  - `model` (az `id`), `slot`, `task` (`-1`: a warmup, kihagyandó), `phase` (`prompt` vagy `generation`), `tokens`;
+  - `placements`: a fázis alatt érvényes `placement` sorok `seq` értékei (ugyanabból a `pid`-ből és `ctx`-ből); egynél több, ha a kérés közben változott;
+  - `layers` (a MoE-rétegek indexei), `layer_tokens` (rétegenként a routolt tokenek), `n_used` (rétegenként a tokenenkénti expertszám), `sel` (rétegenként `n_expert` szám: hányszor választották az adott expertet).
+  - Rétegenként `sum(sel[i]) = layer_tokens[i] × n_used[i]`.
+- **Példa** (a teszt kis modelljéből, 2 réteg, 8 expert, 2 használt; a valódi soroknál a `sel` rétegenként 128 vagy 32 szám):
+
+```json
+{"type":"phase","v":1,"t":1797443237852,"pid":1484,"ctx":1,"model":"7f5e277c3cbea28a","slot":0,"task":1,"phase":"prompt","tokens":9,"placements":[1],"layers":[0,1],"layer_tokens":[9,1],"n_used":[2,2],"sel":[[0,1,4,6,1,0,6,0],[0,1,0,0,0,0,0,1]]}
+```
+
+- **Méret:** egy coder-sor (48 réteg × 128 szám) kb. 15–25 kB, egy kérés két sor; egy `placement` sor kb. 10–15 kB.
+
+**Mit kell tudni az elemzéshez:**
+- **Összekötés:** a `phase` sort a `placement` sorhoz a (`pid`, `ctx`, `placements`) köti; a modellt az `id` azonosítja, újratöltés után is (új `pid`). A `task` -1 a warmup.
+- **A prompt utolsó rétege** csak a kimeneti tokenekre fut (általában 1), ezért ott a `layer_tokens` kisebb. Rétegenként a `layer_tokens`-szel kell normálni, nem a `tokens`-szel.
+- **Fázis:** generálás az az ubatch, amelyben szekvenciánként egy token van; a spekulatív ellenőrzés (több vázlattoken) promptnak számít. A GPU-n tartás kérdése főleg a generálásra érdekes; a prompt-feldolgozást a dual-buffer op offloadja amúgy is a GPU-n végzi.
+- **A mostani GPU-rész:** egy réteg expertjei a `placement` szerint vagy a GPU-n vannak, vagy nem (`mixed` csak átmenetben). Egy kérés generálásának GPU-n futó része = a `gpu` rétegek `sel` összege / az összes `sel`.
+- **Meleg halmaz kiértékelése:** rétegenként a korábbi kérések (`sel` összege) top-k expertje legyen a halmaz, és a későbbi kérések `sel`-jéből mért találati arány a mintán kívüli H. A VRAM-igény rétegenként k × `expert_bytes`; ezt a flex-sávban tartott egész rétegekkel (`exps_bytes`) kell összevetni ugyanannyi VRAM mellett. A kérésen belüli top-rész kis mintán felfelé torzít (lásd fent).
+- **Párhuzamos slotok:** egy ubatch több slot tokenjeit is viheti; a számok ilyenkor annak a slotnak a sorába kerülnek, amelyik előbb zárja a kérését. Az Ollama alapból egy slotot használ.
+- **Mérő mód:** bekapcsolva a sebesség nem a szokásos (rétegenként szinkron), ilyenkor a sebességet nem mérjük.

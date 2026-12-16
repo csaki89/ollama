@@ -331,3 +331,26 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - A ROCm-út (a rögzített pufferek, az aszinkron feltöltés a host-példányból) helyben nem futtatható, először az image-ben és a NAS-on látszik.
 
 (e) **Mérendő a NAS-on** (a NAS-tesztet nem ez a munka írja): egy hideg betöltés a qwen3-coder:30b-vel és a gpt-oss:20b-vel, ugyanez `LLAMA_LOAD_ONCE=0`-val összevetésként. A sorok: `docs/MEMORY-COPIES.md` 5. pont, „Megvalósítva”.
+
+149. **A MoE-expertek nyers kiválasztási adatai fájlba (mérő mód, alapból ki van kapcsolva).**
+
+(a) **Kérés:** a 147-es összesítő csak egyféle összehasonlítást ad (a korábbi kérések top-halmaza). Kell a nyers adat, hogy utólag, kódváltoztatás nélkül elemezhető legyen, megéri-e a gyakori experteket a GPU-n tartani.
+
+(b) **Változás:** patch 003 a fork `b4f9fb45b` commitjából (fork DECISIONS 70).
+- **Bekapcsolás:** `LLAMA_MOE_TRACE=<fájl>` a konténer környezetében (üres vagy `0`: ki). A runner a teljes környezetet örökli, így a llama-server megkapja; a fájl helye a konténerben írható útvonal legyen. Több modell (több runner) ugyanabba a fájlba írhat: soronként egyetlen hozzáfűző írás, a sorok nem keverednek.
+- **Formátum:** JSON lines, a pontos leírás a `docs/MEMORY-COPIES.md` 6. pontjában („Nyers adatok fájlba”) és a fork `src/llama-moe-trace.h` fejlécében.
+  - `placement` sor: a betöltés után, park/unpark/move után, és ha egy ubatch előtt az elhelyezés változott (flex mozgatás, demote), de csak ha a tartalma eltér az előzőtől;
+  - `phase` sor: kérésenként és fázisonként (prompt, generálás) egy, minden MoE-réteg minden expertjének kiválasztásaival; a warmup saját sort kap (`slot` és `task` -1).
+- **A meglévő `LLAMA_MOE_STATS` összesítő változatlan;** a kettő együtt is bekapcsolható (közös callback, külön számlálók).
+- **Kikapcsolva** nincs callback és nincs fájl; a kód csak egy egész szám összehasonlítását teszi az ubatch elé.
+- Az Ollama Go-kódja és a compose-fájl nem változott.
+
+(c) **Ára bekapcsolva:** az ütemező minden MoE-réteg routere után megáll, és egy kis eszköz→host olvasást végez (ugyanaz, mint a 147-esnél); a fájlírás kérésenként néhány tíz kB. Laptopon, CPU-n (granite-3.1-1b-a400m) a különbség a mérési szóráson belül volt. GPU-n rétegenként egy szinkron és egy kis olvasás jön tokenenként (coder: 48, gpt-oss: 24); becslés, NAS-on nem mérve: a generálás 5–20%-kal lassulhat, a prompt-feldolgozás alig.
+
+(d) **Ami nem változott:** a számítás eredménye (teszt: a logitok azonosak), az elhelyezés, a park/unpark, a RAM-terv.
+
+(e) **Ellenőrzés helyben:**
+- `test-moe-trace`: a sorok pontos szövege; egy kis MoE modell (2 réteg, 8 expert, 2 használt) CPU-n: egy `placement` és négy `phase` sor két kérésből, rétegenként a számlálók összege = routolt tokenek × aktív expertek, üres riport nem ír, a logitok be- és kikapcsolva azonosak, kikapcsolva nincs fájl. `test-moe-stats`, `test-load-once`, `test-park-state` zöld.
+- Laptop, llama-server, granite (24 MoE-réteg, 32 expert, 8 használt), két kérés: egy `placement`, egy warmup- és négy `phase` sor, minden összeg egyezik, a szöveg be- és kikapcsolva azonos.
+- A patchlánc (001, 003, 004, 005) a b12177-re tisztán alkalmazható. `TestDualbufPatchMoETrace`, `go test ./llm` zöld.
+- A park/unpark és a flex utáni elhelyezési sor GPU-t kíván, helyben nem futott.

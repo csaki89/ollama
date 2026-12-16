@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 3b51b2fc0") {
-		t.Fatal("patch 003: the header does not name the fork commit 3b51b2fc0")
+	if !strings.Contains(header, "dual-buffer b4f9fb45b") {
+		t.Fatal("patch 003: the header does not name the fork commit b4f9fb45b")
 	}
 }
 
@@ -744,7 +744,28 @@ func TestDualbufPatchMoEStats(t *testing.T) {
 	}
 }
 
-// DECISIONS 148: the cold load reads every weight from the file once (fork DECISIONS 69): its other instances are made from
+// DECISIONS 149: the MoE expert trace (fork DECISIONS 70) with LLAMA_MOE_TRACE=<file> only: the raw counts per request and
+// phase and the expert placement as JSON lines, the server reports at the end of a request, the warmup on a line of its own,
+// the fit probes write nothing
+func TestDualbufPatchMoETrace(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-context.cpp":           {`getenv("LLAMA_MOE_TRACE")`, "!model.no_alloc()", "if (moe_stats_on || moe_trace_fd >= 0) {", `moe_trace_placement("load");`, `ctx->moe_trace_placement(park ? "park" : "unpark");`, `moe_trace_placement(parked ? "parked" : "change");`, "O_APPEND"},
+		"src/llama-moe-trace.h":           {`"{\"type\":\"placement\",\"v\":1,\"t\":"`, `"{\"type\":\"phase\",\"v\":1,\"t\":"`, `\"sel\":[`},
+		"tools/server/server-context.cpp": {"llama_moe_trace_report(ctx_tgt, id, task ? task->id : -1);", "llama_moe_stats_report(ctx_tgt,"},
+		"common/common.cpp":               {"llama_moe_trace_report(lctx, -1, -1);"},
+		"include/llama.h":                 {"LLAMA_API void llama_moe_trace_report(struct llama_context * ctx, int32_t slot, int32_t task);"},
+		"tests/test-moe-trace.cpp":        {"sum == lt * k", "ref == got"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 148:the cold load reads every weight from the file once (fork DECISIONS 69): its other instances are made from
 // memory (the repack and the copies on worker threads, the uploads from the host instance), the host buffers are allocated in
 // the background; LLAMA_LOAD_ONCE=0 gives the old load. Patch 005 hooks the compat layer's load ops into it.
 func TestDualbufPatchLoadOnce(t *testing.T) {
