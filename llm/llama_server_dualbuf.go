@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/ml"
 	"github.com/ollama/ollama/multimodel"
 )
@@ -664,4 +665,26 @@ func (w *memoryParsingWriter) zonesChunk(b []byte) []byte {
 		w.zonesTail = bytes.Clone(zb[i+1:])
 	}
 	return zb
+}
+
+// llamaExpertCacheDirEnv is where the runner saves the expert usage of its MoE model (the expert cache, DECISIONS 151).
+const llamaExpertCacheDirEnv = "LLAMA_EXPERT_CACHE_DIR"
+
+// dualbufExpertCacheEnv gives the runner a place for the expert statistics, next to the models (a volume in the container),
+// unless the environment sets one; a directory that cannot be made leaves it unset (the runner then keeps no statistics).
+func dualbufExpertCacheEnv(envs map[string]string) map[string]string {
+	if _, ok := os.LookupEnv(llamaExpertCacheDirEnv); ok {
+		return envs
+	}
+	if _, ok := envs[llamaExpertCacheDirEnv]; ok {
+		return envs
+	}
+	dir := filepath.Join(envconfig.Models(), "expert-stats")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		slog.Warn("expert cache: no directory for the statistics", "dir", dir, "error", err)
+		return envs
+	}
+	out := cloneStringMap(envs)
+	out[llamaExpertCacheDirEnv] = dir
+	return out
 }

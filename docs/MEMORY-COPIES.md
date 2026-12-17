@@ -1,4 +1,4 @@
-# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148; a MoE nyers adatai fájlba: DECISIONS 149, 150)
+# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148; a MoE nyers adatai fájlba: DECISIONS 149, 150; az expert-cache: DECISIONS 151)
 
 Állapot: felmérés; az 5. pont 1–3. gyorsítása megvalósult (DECISIONS 148, fork DECISIONS 69), a többi pont csak naplózás (llama.cpp fork DECISIONS 67 és 68, Ollama DECISIONS 145 és 147). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
 
@@ -291,6 +291,43 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
    - **Zónák:** a flex egysége a réteg helyett a réteg meleg / hideg vágási pontja lenne. Hosszú kontextusnál előbb a hideg expertek mennek le, a meleg rész marad. Ez hozná a legtöbbet: a GPU-n maradó kevés hely a legtöbbet használt experteké.
    - **Prompt-feldolgozás:** nagy batch-nél szinte minden expert kell, ott a dual-buffer / op offload marad, a vágás nem számít.
    - **A halmaz cseréje** új permutációt jelent, vagyis újratöltést. A betöltések között a statisztika mentése és betöltése kell.
+
+### Megvalósítva: expert-cache (DECISIONS 151, fork DECISIONS 72; alapból bekapcsolva)
+
+A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) alapján a fenti 1. és 2. pont helyett egy saját cache készült. A `mul_mat_id` kettévágása nem kell hozzá, mert az upstream CPU-kernel a -1 azonosítót kihagyja. A tenzorok átrendezése sem kell, mert a GPU-oldal slotokkal dolgozik.
+
+- **Elhelyezés:** MoE-nél minden expert a RAM-ban (`CPU_REPACK` + rögzített dual-buffer másolat), a többi a GPU-n. A szabad VRAM a cache-é, rétegenként saját bankokkal; a rétegek slotszáma a számlálók szerint eltérhet.
+- **Generálás** (legfeljebb 31 tokenes ubatch): rétegenként a cache-elt expertek a GPU-n, a többi a CPU-n, egyszerre. A réteg végén a két összeg összeadódik; rétegenként egy GPU→CPU szinkron van (a CPU-oldal bemenetei), mint egy CPU-s réteg előtt.
+- **Prefill:** a régi dual-buffer út; a cache-ben lévő expertet nem tölti fel újra.
+- **Tartalom:** felejtő számlálók; ablakonként legfeljebb néhány csere rétegenként, a feltöltés külön stream-en. A statisztika modellenként fájlba mentődik, és betöltéskor ebből indul a cache.
+- **Méret:** a zónák kerete szerint. A flex sáv szerepét átveszi: a K/V-nek és más futóknak először a cache enged; park elengedi, unpark visszatölti.
+
+**Környezeti változók** (a konténer környezetéből a futóig mennek):
+
+| Változó | Alap | Jelentés |
+|---|---|---|
+| `LLAMA_EXPERT_CACHE` | be | `0`: a régi, egész-réteges elhelyezés (A/B) |
+| `LLAMA_EXPERT_CACHE_ADAPT` | `1` | `0`: nincs csere, a betöltött profil fix halmaz (A/B) |
+| `LLAMA_EXPERT_CACHE_WINDOW` | `32` | generált tokenek ablakonként |
+| `LLAMA_EXPERT_CACHE_DECAY` | `0.5` | a számlálók szorzója ablakonként (1: nincs felejtés) |
+| `LLAMA_EXPERT_CACHE_SWAPS` | `2` | csere rétegenként és ablakonként |
+| `LLAMA_EXPERT_CACHE_DIR` | Ollama: `<OLLAMA_MODELS>/expert-stats` | a statisztika helye (`<modellazonosító>.expert-stats`) |
+| `LLAMA_EXPERT_CACHE_SAVE_S` | `300` | mentés legfeljebb ennyi másodpercenként generálás közben (park és leállás mindig) |
+| `LLAMA_EXPERT_CACHE_MAX_MIB` | nincs | a cache felső korlátja |
+| `LLAMA_EXPERT_CACHE_TIMING` | `8` | minden N. ablakban egy generált token rétegenként időzítve (a két oldal egymás után) |
+| `LLAMA_EXPERT_CACHE_LOG` | `1` | ablaksor minden N. ablakban (`0`: nincs) |
+| `LLAMA_EXPERT_CACHE_COPY_STREAM` | `1` | `0`: a cserék feltöltése a compute stream-en |
+
+**Naplósorok** (`docker logs`, a llama-server sorai):
+- `expert cache: N of M MoE layers, E experts each, X MiB per expert, all experts Y MiB; window ..., decay ..., swaps per layer and window, adapt on|off, swaps on a copy stream|on the compute stream; statistics <fájl> (loaded, W windows | none yet)`: induláskor;
+- `resize: expert cache: <ok>: A -> B MiB (target T MiB), S slots (kmin..kmax per layer), L layers reallocated, U MiB uploaded, t ms`: méretváltozáskor (ok: `the budget allows`, `the KV or another allocation needs room`, `the free device memory`);
+- `close_window: expert cache: window N (T tokens): hit X% (layers a% at L1 .. b% at L2), S swaps (M MiB) queued, cache C MiB`: ablakonként;
+- `expert_cache: slot S, task T: layer L: k slots, hit X% of N, S swaps (M MiB), per token: CPU a ms, device b ms, sync c ms (n timed)`: kérésenként, rétegenként; utána `... summary: ...`, az időkkel összesítve;
+- `zones_state (...)`: benne `expert cache C MiB (S slots of L layers)`;
+- `save: expert cache: statistics saved (periodic|park|exit): <fájl>`; leálláskor `expert cache: N windows, hit X% of M selections, S swaps`;
+- WARN: `layer L is not cached (...)`, `layer L runs the old way (...)`, `the scheduler did not overlap the device and the CPU side` (mérő módban, eval callbackkel várható).
+
+**A trace mellette** (`LLAMA_MOE_TRACE`): a `placement` sor `expert_cache` (`bytes`, `slots`) és MoE-rétegenként `cache` (a cache-elt expertek) mezőt kap. Átméretezés és csere után `reason: "cache"`-szel újra íródik, így a `phase` és `window` sorok `placements`-e a cache tartalmát is megadja. Mérő módban (eval callback) a két oldal nem fut párhuzamosan, a sebesség ekkor sem a szokásos.
 
 **Döntési szabály a NAS-naplóból** (a NAS-tesztet nem ez a munka írja):
 - **Hogyan:** egy munkamenet `LLAMA_MOE_STATS=1`-gyel, több kéréssel a coderen és a gpt-oss-on, majd `grep "moe_stats: .*summary"`.

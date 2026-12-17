@@ -368,3 +368,26 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 (c) **Ára:** szinkron nem jön hozzá; a számokat ugyanaz a callback-olvasás adja. Ubatch-enként egy időbélyeg, ablakonként egy másolat a számlálókról. Kikapcsolt trace-nél semmi nem változik.
 
 (d) **Ellenőrzés helyben:** `test-moe-trace` alapértelmezett, 2-es és 0-s ablakmérettel (az ablakok száma, sorszáma, a csonka utolsó ablak, az azonosítók, az időrend, az ablakok összege = a generálási `phase` sor; a logitok mindhárom esetben azonosak a trace nélkülivel), `test-moe-stats` zöld, a llama-server lefordul, a patchlánc (001, 003, 004, 005) a b12177-re tisztán alkalmazható, `TestDualbufPatchMoETrace` és `go test ./llm` zöld.
+
+151. **Expert-cache: a MoE-modellek expertjei a RAM-ban, a leggyakrabban használtak a VRAM-ban; generálásnál egy rétegben a cache-elt expertek a GPU-n, a többi a CPU-n, egyszerre (a 149–150-es trace mérésére).**
+
+(a) **Kérés és mérés:** a trace (149, 150) szerint ugyanannyi VRAM mellett a generálás expert-választásainak GPU-ra eső része az egész-réteges elhelyezés 41,7%-áról (qwen3-coder:30b) és 62,5%-áról (gpt-oss:20b) ablakonként alkalmazkodó, felejtő számlálós cache-sel 87%-ra / 93,5%-ra, egy fix profillal 77%-ra / 91%-ra nőne. A végleges architektúra készült el.
+
+(b) **Változás:** patch 003 a fork commitjából (fork DECISIONS 72, ott a részletek).
+- **Elhelyezés:** MoE-modellnél minden expert a RAM-ban (`CPU_REPACK` + a dual-buffer rögzített másolata), a nem-expert rész és a K/V a GPU-n; a szabad VRAM az expert-cache-é. `LLAMA_EXPERT_CACHE=0` a régi, egész-réteges elhelyezés (A/B).
+- **Vegyes út (generálás, legfeljebb 31 tokenes ubatch):** rétegenként a cache-elt expertek a GPU-n (rétegenkénti bankokban), a többiek a CPU-n, a két rész egyszerre fut (az ütemező a GPU-részt a CPU-számítás előtt állítja sorba), az összegük a réteg végén adódik össze. Ami a vegyes útba nem fér, rétegenként WARN-nal a régi úton fut; ha egy vegyes gráfban nincs átfedés, egyszer WARN.
+- **Alkalmazkodás:** felejtő számlálók (ablakonként `LLAMA_EXPERT_CACHE_DECAY`, 0,5), `LLAMA_EXPERT_CACHE_WINDOW` (32) generált tokenenként legfeljebb `LLAMA_EXPERT_CACHE_SWAPS` (2) csere rétegenként; a feltöltések külön stream-en, aszinkron. `LLAMA_EXPERT_CACHE_ADAPT=0`: fix halmaz (a betöltött profil).
+- **Méret:** a zónák kerete szerint; a cache a flex sáv helyére lép (a K/V növekedésekor és ha egy másik futó elfoglalta a memóriát, előbb a cache zsugorodik; kérés elején, a K/V csökkenésekor nő). Park elengedi (a statisztika mentésével), unpark visszatölti, a move az új eszközön építi. Felső korlát: `LLAMA_EXPERT_CACHE_MAX_MIB`.
+- **Prefill:** a régi dual-buffer út; a cache-ben lévő expert a bankból másolódik, nem töltődik fel újra.
+- **Statisztika:** modellenként (a trace modellazonosítója) `<LLAMA_EXPERT_CACHE_DIR>/<id>.expert-stats`, mentés generálás közben legfeljebb 5 percenként (`LLAMA_EXPERT_CACHE_SAVE_S`), parkoláskor és leálláskor; betöltéskor ebből indul a cache. **Ollama:** ha a környezet nem adja meg, a futó a modellek mellé kapja (`<OLLAMA_MODELS>/expert-stats`, `dualbufExpertCacheEnv`), így a statisztika a konténer újraindítását is túléli.
+- **Napló:** induláskor a beállítások, átméretezéskor a méret és rétegenként a slotok, ablakonként a találati arány (összesen, a legrosszabb és a legjobb réteg), a cserék száma és bájtja, a cache mérete; kérésenként rétegenként a találati arány, a cserék, a CPU- és a GPU-oldal ideje (`LLAMA_EXPERT_CACHE_TIMING` ablakonként egy időzített token), összesítővel; a `zones_state` sor a cache méretével. A `LLAMA_MOE_TRACE` működik: a `placement` sor `expert_cache` és rétegenként `cache` mezőt kap, és a cache változásakor `reason: "cache"`-szel újra íródik.
+
+(c) **Ami nem változik:** park/unpark, promote/demote, a RAM-terv, a dinamikus K/V, a többmodelles működés, a nem-MoE modellek (náluk a cache nem indul). A RAM-ban nincs új példány: a cache eszközpuffer, a CPU-oldal a meglévő példányokból számol.
+
+(d) **Ellenőrzés helyben** (laptop, Vulkan iGPU és CPU-s build):
+- `test-expert-cache`: a felejtés, a cserekorlát és -küszöb, a keretelosztás (növelés, zsugorítás, statisztika nélkül egyenletes), a statisztikafájl oda-vissza és a hibás fájlok; a kis MoE-modellel 0, részleges és teljes cache-sel, ablakonkénti cserékkel a logitok a régi úthoz képest: CPU-n (a CPU mint eszköz) 0 eltérés, Vulkan iGPU-n a GPU saját eltérésén belül, teljes cache-sel a régi, GPU-n számolt úttal bájtra azonos; dinamikus K/V-vel a cache zsugorodik a K/V-nek; GPU-n átfedés és időmérés; mentés kilépéskor, betöltés a következő indításkor.
+- `test-moe-trace`, `test-moe-stats`, `test-load-once`, `test-park-state` zöld.
+- granite-3.1-1b-a400m (llama-server, auto zónák, park): teljes cache-sel a szöveg a cache nélkülivel bájtra azonos; részleges cache-sel az ablakonkénti találati arány nő, a park minden eszközfoglalást elenged, unpark után a cache visszanő, a K/V növekedésekor zsugorodik.
+- `TestDualbufPatchExpertCache`, `TestDualbufExpertCacheEnv`, `go test ./llm`; a patchlánc a b12177-re tisztán alkalmazható.
+
+(e) **Mérendő a NAS-on:** a jelentés javaslata szerint A/B (`LLAMA_EXPERT_CACHE=0` és alapérték, illetve `LLAMA_EXPERT_CACHE_ADAPT=0`), a generálási tok/s rövid és hosszú kontextusnál, a naplóban az ablakonkénti találati arány és a rétegenkénti CPU- és GPU-idő.

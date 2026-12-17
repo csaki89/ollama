@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 7ee51d7ef") {
-		t.Fatal("patch 003: the header does not name the fork commit 7ee51d7ef")
+	if !strings.Contains(header, "dual-buffer 08d1c94ba") {
+		t.Fatal("patch 003: the header does not name the fork commit 08d1c94ba")
 	}
 }
 
@@ -762,6 +762,61 @@ func TestDualbufPatchMoETrace(t *testing.T) {
 				t.Fatalf("patch 003: %s is missing %q", file, s)
 			}
 		}
+	}
+}
+
+// DECISIONS 151: the expert cache (fork DECISIONS 72): the experts of a MoE model in host memory, the most used ones in per-layer
+// device banks sized by the zone budget; in generation the cached experts on the device and the others on the CPU at the same
+// time (a scheduler overlap); decaying counters per window, async swaps, the statistics per model; released by the park
+func TestDualbufPatchExpertCache(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-expert-cache.cpp": {`getenv("LLAMA_EXPERT_CACHE")`, `ec_env("LLAMA_EXPERT_CACHE_WINDOW")`, `ec_env("LLAMA_EXPERT_CACHE_DIR")`,
+			"ggml_backend_event_wait(copy_backend, ev_compute);", "llama_ec::choose_swaps(", `".expert-stats"`, "llama_ec::allocate(vals, eb,"},
+		"src/llama-expert-policy.h": {"inline std::vector<int> allocate(", "inline bool stats_read(", "inline void decay_add("},
+		"src/llama-graph.cpp": {"auto experts_sum = [&](", "ggml_backend_sched_split_before(sched, moe_out);", `"ffn_moe_cpu_"`, `"ffn_moe_dev_"`,
+			"llama_expert_cache::count_fn()", "ecache->warn_once(il, why);"},
+		"ggml/src/ggml-backend.cpp": {"void ggml_backend_sched_set_overlap(", "ggml_backend_sched_reads_none(&splits[split_id + 1], split)",
+			"sched->split_before->count(node)"},
+		"src/llama-context.cpp": {"ecache_init();", "bool llama_context::zones_take(int64_t want) {", `ecache->save("park");`,
+			"ggml_backend_sched_set_overlap(sched.get(), ecache != nullptr, false);", "lctx->ecache->copy_experts(backend, src, dst, e, last)",
+			`moe_trace_placement("cache");`},
+		"common/common.cpp":               {"common_expert_cache_placement(params, mparams);", "llm_ffn_exps_cpu_override();"},
+		"include/llama.h":                 {"LLAMA_API void llama_expert_cache_report(struct llama_context * ctx, int32_t slot, int32_t task);"},
+		"tools/server/server-context.cpp": {"llama_expert_cache_report(ctx_tgt, id, task ? task->id : -1);"},
+		"src/llama-moe-trace.h":           {`\"expert_cache\":{\"bytes\":`, `\"cache\":`},
+		"tests/test-expert-cache.cpp":     {"every expert cached is the GPU's own result", "the statistics loaded", "the cache shrank"},
+		"tests/CMakeLists.txt":            {"llama_build_and_test(test-expert-cache.cpp LABEL behavior)"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 151: the runner gets a directory for the expert statistics next to the models, unless one is set
+func TestDualbufExpertCacheEnv(t *testing.T) {
+	models := t.TempDir()
+	t.Setenv("OLLAMA_MODELS", models)
+	t.Setenv(llamaExpertCacheDirEnv, "")
+	os.Unsetenv(llamaExpertCacheDirEnv)
+
+	want := filepath.Join(models, "expert-stats")
+	got := dualbufExpertCacheEnv(map[string]string{"A": "1"})
+	if got[llamaExpertCacheDirEnv] != want || got["A"] != "1" {
+		t.Fatalf("the statistics directory: got %v, want %s", got, want)
+	}
+	if st, err := os.Stat(want); err != nil || !st.IsDir() {
+		t.Fatalf("the statistics directory was not made: %v", err)
+	}
+	if got := dualbufExpertCacheEnv(map[string]string{llamaExpertCacheDirEnv: "given"}); got[llamaExpertCacheDirEnv] != "given" {
+		t.Fatalf("a given directory changed: %v", got)
+	}
+	t.Setenv(llamaExpertCacheDirEnv, "inherited")
+	if got := dualbufExpertCacheEnv(nil); got[llamaExpertCacheDirEnv] != "" {
+		t.Fatalf("an inherited directory is overridden: %v", got)
 	}
 }
 
