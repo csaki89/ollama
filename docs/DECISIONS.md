@@ -391,3 +391,15 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - `TestDualbufPatchExpertCache`, `TestDualbufExpertCacheEnv`, `go test ./llm`; a patchlánc a b12177-re tisztán alkalmazható.
 
 (e) **Mérendő a NAS-on:** a jelentés javaslata szerint A/B (`LLAMA_EXPERT_CACHE=0` és alapérték, illetve `LLAMA_EXPERT_CACHE_ADAPT=0`), a generálási tok/s rövid és hosszú kontextusnál, a naplóban az ablakonkénti találati arány és a rétegenkénti CPU- és GPU-idő.
+
+152. **Expert-cache javítások a NAS-mérés után: a második kérés laphibája, az oda-vissza átméretezés, a vegyes út szinkronjai és időzítése (a 151-es kiegészítése).**
+
+(a) **Mérés (NAS, `c61bc56`):** mindhárom cache-es módban GPU-laphiba a második kérés első számításánál; a kérés eleji átméretezés nő, majd összemegy, közben a rétegek nagy részét újrafoglalja (kb. 0,5 s), és több memóriát visz el, mint amennyit a keret könyvel; meleg profillal 93–95% találat mellett a generálás 34,4–36,3 tok/s (egész-réteges elhelyezés: 31,5–34,4), a prefill 325–333 tok/s (nélküle 385); az időzítés nem jelent meg (4 ablak, `TIMING=8`).
+
+(b) **Változás:** patch 003 a fork commitjából (fork DECISIONS 73).
+- **Laphiba:** a GPU-oldal a nem cache-elt választásokat egy közös slotra irányította; egy több tokenes ubatch-ben (a második kérés a prompt-cache után 16 új tokennel) egy token ugyanazt a slotot többször olvasta, ami a `mul_mat_id`-ben nem definiált, és CUDA/HIP-en az MMQ-nál memóriahibát okozhat. Most minden (token, pozíció) pár egy sor egy experttel; a rétegpuffer végén egy szabad slot is van.
+- **Átméretezés:** növekményes (csak hozzáad vagy csak elvesz), hiszterézissel (`LLAMA_EXPERT_CACHE_STEP_MIB`, 256: a cache csak két lépésnyi helyre nő, és egyet szabadon hagy; a zsugorítás legalább egy lépés), a futó batch K/V-je előre félretéve, a 2 MiB-os foglalási egység és a növelés átmeneti puffere a keretben, a zsugorítás előbb szabadít fel.
+- **Szinkronok:** a CPU-oldal eszközbemenetei egy várakozással, a CPU-eredmény aszinkron feltöltéssel (rétegenként egy várakozás a korábbi kb. öt helyett).
+- **Időzítés:** minden kérés első generált tokenje időzített; az összesítő a splitszámot, az átfedett párokat és a CPU-oldal üresjárati költségét is megadja.
+
+(c) **Ellenőrzés helyben:** `test-expert-cache` (két kérés közti zsugorítás és növelés, utána 16 tokenes és egytokenes ubatch-ek; dinamikus K/V; a növekményes elosztás), `test-moe-trace`, `test-moe-stats`, `test-load-once`, `test-park-state` zöld CPU-n és Vulkanon; llama-serveres próba park/unparkkal és hosszú prompttal. A laphiba helyben nem jön elő (Vulkan, CPU), az ok a kódból és a naplóból következik, a NAS-on igazolandó.

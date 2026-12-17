@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 08d1c94ba") {
-		t.Fatal("patch 003: the header does not name the fork commit 08d1c94ba")
+	if !strings.Contains(header, "dual-buffer 720d98855") {
+		t.Fatal("patch 003: the header does not name the fork commit 720d98855")
 	}
 }
 
@@ -771,7 +771,7 @@ func TestDualbufPatchMoETrace(t *testing.T) {
 func TestDualbufPatchExpertCache(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"src/llama-expert-cache.cpp": {`getenv("LLAMA_EXPERT_CACHE")`, `ec_env("LLAMA_EXPERT_CACHE_WINDOW")`, `ec_env("LLAMA_EXPERT_CACHE_DIR")`,
-			"ggml_backend_event_wait(copy_backend, ev_compute);", "llama_ec::choose_swaps(", `".expert-stats"`, "llama_ec::allocate(vals, eb,"},
+			"ggml_backend_event_wait(copy_backend, ev_compute);", "llama_ec::choose_swaps(", `".expert-stats"`, "llama_ec::keep_order(L.c, cached_flags(L))"},
 		"src/llama-expert-policy.h": {"inline std::vector<int> allocate(", "inline bool stats_read(", "inline void decay_add("},
 		"src/llama-graph.cpp": {"auto experts_sum = [&](", "ggml_backend_sched_split_before(sched, moe_out);", `"ffn_moe_cpu_"`, `"ffn_moe_dev_"`,
 			"llama_expert_cache::count_fn()", "ecache->warn_once(il, why);"},
@@ -784,8 +784,28 @@ func TestDualbufPatchExpertCache(t *testing.T) {
 		"include/llama.h":                 {"LLAMA_API void llama_expert_cache_report(struct llama_context * ctx, int32_t slot, int32_t task);"},
 		"tools/server/server-context.cpp": {"llama_expert_cache_report(ctx_tgt, id, task ? task->id : -1);"},
 		"src/llama-moe-trace.h":           {`\"expert_cache\":{\"bytes\":`, `\"cache\":`},
-		"tests/test-expert-cache.cpp":     {"every expert cached is the GPU's own result", "the statistics loaded", "the cache shrank"},
+		"tests/test-expert-cache.cpp":     {"every expert cached is within the GPU's own difference", "the statistics loaded", "the cache shrank"},
 		"tests/CMakeLists.txt":            {"llama_build_and_test(test-expert-cache.cpp LABEL behavior)"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 152: the expert cache fixes (fork DECISIONS 73): the device side one expert per row (no duplicate slot per token),
+// a free slot after the banks, incremental resizes with hysteresis, one wait per layer on the mixed path, every request timed
+func TestDualbufPatchExpertCacheFixes(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-graph.cpp":         {"auto mm_id = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * w_s) -> ggml_tensor * {", `ids_dev, ids, nullptr, w_dev, "ffn_moe_dev_", true);`},
+		"src/llama-expert-cache.cpp":  {"tail  = std::max(tail, (size_t) s->nb[2]);", "llama_ec::adjust(vals, eb, lbytes, cur, target", `ec_env("LLAMA_EXPERT_CACHE_STEP_MIB")`, "a CPU side with no expert to compute"},
+		"src/llama-expert-policy.h":   {"inline std::vector<int> adjust(", "inline std::vector<int> keep_order("},
+		"src/llama-context.cpp":       {"zones_ecache_keep", "if (!fills && room < 2*step) {", "size_t llama_expert_cache_resize(llama_context * ctx, size_t bytes) {"},
+		"ggml/src/ggml-backend.cpp":   {"static void ggml_backend_sched_copy_inputs_cpu(", "sched->h2d_pending[split_backend_id] = true;"},
+		"tests/test-expert-cache.cpp": {"the cache resized between requests", "adjust, shrink by 4"},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

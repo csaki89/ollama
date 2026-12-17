@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp dual-buffer 08d1c94ba, the multimodel branch merged into it): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65); the times of a cold load are logged (per buffer: allocation, file read, repack, upload wait; fit, model, context, warmup; the server load; DECISIONS 67); the MoE expert usage is logged with LLAMA_MOE_STATS=1 (the router's choice per layer and expert, prompt and generation apart, a summary at the end of a request; DECISIONS 68; a cold load reads every weight from the file once and makes its other instances from memory (the repack and the copies on worker threads, the uploads from the host instance), the host buffers are allocated in the background during the data, LLAMA_LOAD_ONCE=0 restores the old load; DECISIONS 69); the MoE expert trace with LLAMA_MOE_TRACE=<file> (measuring only: the router's raw counts per request and phase and the expert placement after the load, park/unpark/move and any change, as JSON lines; DECISIONS 70; the generation also in windows of LLAMA_MOE_TRACE_WINDOW tokens, default 32, the last one cut short; DECISIONS 71); the expert cache for MoE models (on unless LLAMA_EXPERT_CACHE=0: the experts in host memory, the most used ones in per-layer device banks sized by the zone budget in place of the flex band; in generation the cached experts on the device and the others on the CPU at the same time, by a scheduler overlap; decaying counters per window of generated tokens with limited async swaps, the statistics saved per model in LLAMA_EXPERT_CACHE_DIR; released by the park; DECISIONS 72)
+multimodel (csaki89/llama.cpp dual-buffer 720d98855, the multimodel branch merged into it): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65); the times of a cold load are logged (per buffer: allocation, file read, repack, upload wait; fit, model, context, warmup; the server load; DECISIONS 67); the MoE expert usage is logged with LLAMA_MOE_STATS=1 (the router's choice per layer and expert, prompt and generation apart, a summary at the end of a request; DECISIONS 68; a cold load reads every weight from the file once and makes its other instances from memory (the repack and the copies on worker threads, the uploads from the host instance), the host buffers are allocated in the background during the data, LLAMA_LOAD_ONCE=0 restores the old load; DECISIONS 69); the MoE expert trace with LLAMA_MOE_TRACE=<file> (measuring only: the router's raw counts per request and phase and the expert placement after the load, park/unpark/move and any change, as JSON lines; DECISIONS 70; the generation also in windows of LLAMA_MOE_TRACE_WINDOW tokens, default 32, the last one cut short; DECISIONS 71); the expert cache for MoE models (on unless LLAMA_EXPERT_CACHE=0: the experts in host memory, the most used ones in per-layer device banks sized by the zone budget in place of the flex band; in generation the cached experts on the device and the others on the CPU at the same time, by a scheduler overlap; decaying counters per window of generated tokens with limited async swaps, the statistics saved per model in LLAMA_EXPERT_CACHE_DIR; released by the park; DECISIONS 72; its fixes: the device side one expert per row, a free slot after the banks, incremental resizes with hysteresis (LLAMA_EXPERT_CACHE_STEP_MIB) and the real memory booked, one wait per layer on the mixed path, every request timed; DECISIONS 73)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -598,7 +598,7 @@ index 4e9681c9f..03dc485bb 100644
      }
  }
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 3520b4349..d73b5b27b 100644
+index 3520b4349..8b5c64bd3 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -20,7 +20,10 @@
@@ -784,7 +784,7 @@ index 3520b4349..d73b5b27b 100644
      // hash map of the nodes in the graph
      struct ggml_hash_set  hash_set;
      int                 * hv_tensor_backend_ids; // [hash_set.size]
-@@ -1237,6 +1330,19 @@ struct ggml_backend_sched {
+@@ -1237,6 +1330,20 @@ struct ggml_backend_sched {
  
      bool op_offload;
  
@@ -798,13 +798,14 @@ index 3520b4349..d73b5b27b 100644
 +    // ggml_backend_sched_set_overlap / ggml_backend_sched_split_before
 +    bool overlap;
 +    bool overlap_timed;
++    bool h2d_pending[GGML_SCHED_MAX_BACKENDS]; // overlap: async uploads from host memory not waited for yet
 +    std::unordered_set<const struct ggml_tensor *> * split_before;
 +    std::vector<struct ggml_backend_sched_overlap_time> * overlap_times;
 +
      int debug;
  
      // graph size of the current and the previous scheduling, used by the realloc callback and for debugging
-@@ -1374,14 +1480,28 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
+@@ -1374,14 +1481,28 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
              }
              if (src->buffer != NULL && src->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
                  int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
@@ -834,7 +835,7 @@ index 3520b4349..d73b5b27b 100644
                  }
                  SET_CAUSE(tensor, "1.wgt%d", i);
                  return src_backend_id;
-@@ -1749,6 +1869,12 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -1749,6 +1870,12 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                  }
              }
  
@@ -847,7 +848,24 @@ index 3520b4349..d73b5b27b 100644
              if (node_backend_id != cur_backend_id || need_new_split) {
                  split->i_end = i;
                  i_split++;
-@@ -2112,6 +2238,19 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2097,6 +2224,16 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+         return;
+     }
+ 
++    // overlap (a mixed MoE layer's CPU sum into the device): an upload ordered on the device stream, no wait for the device
++    // work queued before it; the host memory it reads is not written again before the next wait for that device
++    if (sched->overlap && split_backend->iface.set_tensor_async != NULL && input->buffer && ggml_backend_buffer_is_host(input->buffer) &&
++        input->view_src == NULL && ggml_is_contiguous(input) && input_cpy->buffer && !ggml_backend_buffer_is_host(input_cpy->buffer) &&
++        !ggml_backend_sched_is_host_weight(input)) {
++        ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
++        sched->h2d_pending[split_backend_id] = true;
++        return;
++    }
++
+     // wait for the split backend to finish using the input before overwriting it
+     if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+         ggml_backend_event_wait(split_backend, sched->events[split_backend_id][sched->cur_copy]);
+@@ -2112,6 +2249,19 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
      // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
      // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
      if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
@@ -867,7 +885,7 @@ index 3520b4349..d73b5b27b 100644
          ggml_backend_synchronize(input_backend);
          if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
              ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
-@@ -2122,17 +2261,170 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2122,17 +2272,206 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
      }
  }
  
@@ -876,6 +894,42 @@ index 3520b4349..d73b5b27b 100644
 +    for (int input_id = 0; input_id < split->n_inputs; input_id++) {
 +        if (!ggml_backend_sched_is_host_weight(split->inputs[input_id])) {
 +            ggml_backend_sched_copy_input(sched, split, split->inputs[input_id]);
++        }
++    }
++    for (int input_id = 0; input_id < split->n_inputs; input_id++) {
++        if (ggml_backend_sched_is_host_weight(split->inputs[input_id])) {
++            ggml_backend_sched_copy_input(sched, split, split->inputs[input_id]);
++        }
++    }
++}
++
++// overlap: the inputs of a CPU split, the ones from a device read back together (one wait per device instead of one per
++// input), the rest as usual; the uploads from host memory still pending are waited for first (the CPU may write it again)
++static void ggml_backend_sched_copy_inputs_cpu(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split) {
++    bool wait[GGML_SCHED_MAX_BACKENDS] = { false };
++    for (int b = 0; b < sched->n_backends; b++) {
++        wait[b] = sched->h2d_pending[b];
++        sched->h2d_pending[b] = false;
++    }
++    for (int input_id = 0; input_id < split->n_inputs; input_id++) {
++        struct ggml_tensor * input = split->inputs[input_id];
++        if (ggml_backend_sched_is_host_weight(input)) {
++            continue;
++        }
++        ggml_backend_t input_backend = ggml_backend_sched_get_tensor_backend(sched, input);
++        const int id = ggml_backend_sched_backend_id(sched, input_backend);
++        struct ggml_tensor * input_cpy = tensor_copy(input, split->backend_id, sched->cur_copy);
++        if (!(input->flags & GGML_TENSOR_FLAG_INPUT) && id >= 0 && id != split->backend_id && input_backend->iface.get_tensor_async &&
++            input->buffer && !ggml_backend_buffer_is_host(input->buffer) && input_cpy->buffer && ggml_backend_buffer_is_host(input_cpy->buffer)) {
++            ggml_backend_tensor_get_async(input_backend, input, input_cpy->data, 0, ggml_nbytes(input));
++            wait[id] = true;
++            continue;
++        }
++        ggml_backend_sched_copy_input(sched, split, input);
++    }
++    for (int b = 0; b < sched->n_backends; b++) {
++        if (wait[b]) {
++            ggml_backend_synchronize(sched->backends[b]);
 +        }
 +    }
 +    for (int input_id = 0; input_id < split->n_inputs; input_id++) {
@@ -963,7 +1017,7 @@ index 3520b4349..d73b5b27b 100644
 +                }
 +            }
 +            const int64_t o0 = ggml_time_us();
-+            ggml_backend_sched_copy_inputs(sched, split);
++            ggml_backend_sched_copy_inputs_cpu(sched, split);
 +            const int64_t o1 = ggml_time_us();
 +            ot.copy_us = o1 - o0;
 +            ggml_backend_sched_copy_inputs(sched, next);
@@ -1038,24 +1092,31 @@ index 3520b4349..d73b5b27b 100644
          // ensure the previous split's async work has completed before we start
          // this split, the allocator may have reused buffer regions across splits
          if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
-@@ -2145,22 +2437,41 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2145,22 +2484,49 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
          // copy the input tensors to the split backend
          // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
 -        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
 -            if (!ggml_backend_sched_is_host_weight(split->inputs[input_id])) {
 -                ggml_backend_sched_copy_input(sched, split, split->inputs[input_id]);
--            }
 +        const int64_t tc0 = timing ? ggml_time_us() : 0;
++        if (split_backend_id == sched->n_backends - 1) {
++            for (int b = 0; b < sched->n_backends; b++) {
++                if (sched->h2d_pending[b]) {
++                    ggml_backend_synchronize(sched->backends[b]);
++                    sched->h2d_pending[b] = false;
++                }
+             }
+         }
+-        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+-            if (ggml_backend_sched_is_host_weight(split->inputs[input_id])) {
+-                ggml_backend_sched_copy_input(sched, split, split->inputs[input_id]);
 +        ggml_backend_sched_copy_inputs(sched, split);
 +
 +        const int64_t tc1 = timing ? ggml_time_us() : 0;
 +        if (timing) {
 +            t_copy[split_backend_id] += tc1 - tc0;
-         }
--        for (int input_id = 0; input_id < split->n_inputs; input_id++) {
--            if (ggml_backend_sched_is_host_weight(split->inputs[input_id])) {
--                ggml_backend_sched_copy_input(sched, split, split->inputs[input_id]);
++        }
 +        int64_t pt1 = 0;
 +        if (profile) {
 +            for (int b = 0; b < sched->n_backends; b++) {
@@ -1088,7 +1149,7 @@ index 3520b4349..d73b5b27b 100644
          } else {
              // similar to ggml_backend_compare_graph_backend
              for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
-@@ -2203,6 +2514,52 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2203,6 +2569,52 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          prev_backend_id = split_backend_id;
      }
  
@@ -1141,7 +1202,7 @@ index 3520b4349..d73b5b27b 100644
      return GGML_STATUS_SUCCESS;
  }
  
-@@ -2232,6 +2589,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2232,6 +2644,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
      sched->n_backends = n_backends;
      sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
  
@@ -1156,7 +1217,7 @@ index 3520b4349..d73b5b27b 100644
      // initialize hash table
      // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
      sched->hash_set    = ggml_hash_set_new(graph_size);
-@@ -2289,6 +2654,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2289,6 +2709,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
      }
      ggml_gallocr_free(sched->galloc);
      ggml_free(sched->ctx);
@@ -1166,7 +1227,7 @@ index 3520b4349..d73b5b27b 100644
      ggml_hash_set_free(&sched->hash_set);
      for (int i = 0; i < sched->splits_capacity; i++) {
          free(sched->splits[i].inputs);
-@@ -2314,6 +2682,9 @@ void ggml_backend_sched_reset(ggml_backend_sched_t sched) {
+@@ -2314,6 +2737,9 @@ void ggml_backend_sched_reset(ggml_backend_sched_t sched) {
          ggml_hash_set_reset(&sched->hash_set);
          memset(sched->hv_tensor_backend_ids, -1, sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
          memset(sched->hv_tensor_copies,       0, sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct ggml_tensor *));
@@ -1176,7 +1237,7 @@ index 3520b4349..d73b5b27b 100644
          sched->is_reset = true;
      }
      sched->is_alloc = false;
-@@ -2445,7 +2816,10 @@ ggml_backend_t ggml_backend_sched_get_backend(ggml_backend_sched_t sched, int i)
+@@ -2445,7 +2871,10 @@ ggml_backend_t ggml_backend_sched_get_backend(ggml_backend_sched_t sched, int i)
  ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched_t sched, ggml_backend_t backend) {
      GGML_ASSERT(sched);
      int backend_index = ggml_backend_sched_backend_id(sched, backend);
@@ -1188,7 +1249,7 @@ index 3520b4349..d73b5b27b 100644
  
      return sched->bufts[backend_index];
  }
-@@ -2453,7 +2827,10 @@ ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched
+@@ -2453,7 +2882,10 @@ ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched
  size_t ggml_backend_sched_get_buffer_size(ggml_backend_sched_t sched, ggml_backend_t backend) {
      GGML_ASSERT(sched);
      int backend_index = ggml_backend_sched_backend_id(sched, backend);
@@ -1200,7 +1261,7 @@ index 3520b4349..d73b5b27b 100644
  
      return ggml_gallocr_get_buffer_size(sched->galloc, backend_index);
  }
-@@ -2467,6 +2844,57 @@ void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct gg
+@@ -2467,6 +2899,57 @@ void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct gg
      sched->is_reset = false;
  }
  
@@ -1258,7 +1319,7 @@ index 3520b4349..d73b5b27b 100644
  ggml_backend_t ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node) {
      GGML_ASSERT(sched);
      int backend_index = tensor_backend_id(node);
-@@ -2891,6 +3319,84 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
+@@ -2891,6 +3374,84 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
      return &ggml_backend_cpu_buffer_type;
  }
  
@@ -8598,7 +8659,7 @@ index dba9d8ca8..d051ba570 100644
          c.wait();
      }
 diff --git a/include/llama.h b/include/llama.h
-index 3877b69e2..2be29acec 100644
+index 3877b69e2..9e47f4a73 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -348,11 +348,28 @@ extern "C" {
@@ -8642,7 +8703,7 @@ index 3877b69e2..2be29acec 100644
          // Abort callback
          // if it returns true, execution of llama_decode() will be aborted
          // currently works only with CPU execution
-@@ -821,6 +843,57 @@ extern "C" {
+@@ -821,6 +843,60 @@ extern "C" {
      // Check if the memory supports shifting
      LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
  
@@ -8672,6 +8733,9 @@ index 3877b69e2..2be29acec 100644
 +    // by the device cache, the swaps (count, bytes) and the timed CPU and device time of the layer since the last report,
 +    // with a summary line, and starts again; does nothing without the cache (docs/DECISIONS.md 72)
 +    LLAMA_API void llama_expert_cache_report(struct llama_context * ctx, int32_t slot, int32_t task);
++    // Resize the expert cache now to at most `bytes` of device memory (the banks are reallocated; the zone rule sizes it again
++    // at its next step); returns the bytes now, 0 without the cache
++    LLAMA_API size_t llama_expert_cache_resize(struct llama_context * ctx, size_t bytes);
 +    // the context's model has park copies (llama_model_params.park), so llama_park can free its device
 +    LLAMA_API bool llama_park_available(const struct llama_context * ctx);
 +    // Move (needs the park copies): the model's GPU part goes to another GPU device of this process, given by name ("Vulkan1")
@@ -8713,7 +8777,7 @@ index 97250c2e8..ddcb3d8e5 100644
      llama-memory-hybrid-iswa.cpp
      llama-memory-hybrid-idx.cpp
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea20062a6..31238926e 100644
+index ea20062a6..e04008a7e 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -9,14 +9,48 @@
@@ -9069,7 +9133,7 @@ index ea20062a6..31238926e 100644
      // wait for any pending asynchronous copies into the output buffers before they are freed
      synchronize();
  
-@@ -781,133 +1048,912 @@ static int llama_graph_n_input_tensors(ggml_cgraph * gf) {
+@@ -781,136 +1048,950 @@ static int llama_graph_n_input_tensors(ggml_cgraph * gf) {
  }
  
  void llama_context::sched_new(size_t max_nodes, bool parallel) {
@@ -9171,8 +9235,6 @@ index ea20062a6..31238926e 100644
 -    LLAMA_LOG_INFO("%s: reserving ...\n", __func__);
 -
 -    synchronize();
--
--    const int64_t t_start_us = ggml_time_us();
 +int llama_context::zones_put_back() {
 +    if (parked) {
 +        return 0;
@@ -9200,8 +9262,9 @@ index ea20062a6..31238926e 100644
 +            shortfall += zones_headroom - real;
 +            zones_headroom = real;
 +        }
++        // the K/V of the batch about to run (a request's prompt) first: the cache does not take what it needs right after
 +        const size_t before = ecache->bytes();
-+        const size_t after  = ecache_fit(zones_headroom, "the budget allows");
++        const size_t after  = zones_headroom - zones_ecache_keep > 0 ? ecache_fit(zones_headroom - zones_ecache_keep, "the budget allows") : before;
 +        if (after != before) {
 +            zones_headroom -= (int64_t) after - (int64_t) before;
 +            n += after > before ? 1 : 0;
@@ -9225,8 +9288,7 @@ index ea20062a6..31238926e 100644
 +    return n;
 +}
  
--    const uint32_t n_seqs = cparams.n_seq_max;
--    const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
+-    const int64_t t_start_us = ggml_time_us();
 +bool llama_context::zones_measure(int64_t & real) {
 +    // the free device memory minus the margin, the lower of the driver and the kernel figure; false when nothing measures it
 +    // (or the test aid fixes the budget)
@@ -9247,7 +9309,8 @@ index ea20062a6..31238926e 100644
 +    return true;
 +}
  
--    const size_t max_nodes = this->graph_max_nodes(n_tokens);
+-    const uint32_t n_seqs = cparams.n_seq_max;
+-    const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
 +uint32_t llama_context::zones_shrink_target(uint32_t n_min) const {
 +    // the steps that are off, in put-back order: each one needs its weights, a whole layer also its K/V at the new size n;
 +    // the shrink frees (size - n) cells of the device K/V. The largest n that lets the most steps back, not below n_min.
@@ -9287,7 +9350,7 @@ index ea20062a6..31238926e 100644
 +    return res;
 +}
  
--    LLAMA_LOG_DEBUG("%s: max_nodes = %zu\n", __func__, max_nodes);
+-    const size_t max_nodes = this->graph_max_nodes(n_tokens);
 +void llama_context::zones_step(uint32_t n_tokens) {
 +    auto * kv = zones_kv_init > 0 ? zones_kv() : nullptr;
 +    if (!kv || !kv->is_dynamic()) {
@@ -9301,8 +9364,7 @@ index ea20062a6..31238926e 100644
 +        }
 +    };
  
--    for (auto & res : gf_res_prev) {
--        res.reset();
+-    LLAMA_LOG_DEBUG("%s: max_nodes = %zu\n", __func__, max_nodes);
 +    // the flash attention probe has run by now: the dynamic KV needs a non-transposed V cache, not flash attention itself
 +    if (!zones_fa_logged) {
 +        zones_fa_logged = true;
@@ -9395,6 +9457,15 @@ index ea20062a6..31238926e 100644
 +        } else if (zones_at_start && n_min < size) {
 +            LLAMA_LOG_INFO("%s: zones: the KV keeps %u cells (%u needed): %s\n", __func__, size, n_min, why.c_str());
 +        }
++    }
+ 
+-    for (auto & res : gf_res_prev) {
+-        res.reset();
++    // the K/V growth this batch needs (the expert cache leaves it free when it grows)
++    zones_ecache_keep = 0;
++    if (ecache && used + n_tokens > kv->get_size() && kv->get_size() < kv->dyn_max_size()) {
++        const uint32_t n = kv->dyn_round(used + n_tokens);
++        zones_ecache_keep = (int64_t) ((n - kv->get_size())*kv->cell_bytes(true) + kv->resize_peak(n));
      }
 -    gf_res_reserve.reset(new llm_graph_result(max_nodes));
 -    gf_res_prev_active = nullptr;
@@ -9728,10 +9799,12 @@ index ea20062a6..31238926e 100644
 +            return b.get();
          }
      }
--
 +    return nullptr;
 +}
-+
+ 
+-    for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+-        ggml_backend_t             backend = backend_ptrs[i];
+-        ggml_backend_buffer_type_t buft    = backend_buft[i];
 +void llama_context::ecache_init() {
 +    if (!llama_expert_cache_params::enabled()) {
 +        if (model.hparams.n_expert > 0) {
@@ -9777,13 +9850,23 @@ index ea20062a6..31238926e 100644
 +        return 0;
 +    }
 +    const size_t cur = ecache->bytes();
-+    if (room > 0 && (size_t) room < ecache->min_step()) {
-+        return cur; // not one more expert
++    const size_t max = ecache->max_bytes();
++    if (room > 0 && (cur >= max || (size_t) room < ecache->min_step())) {
++        return cur; // full, or not one more expert
 +    }
-+    const int64_t target = std::max<int64_t>(0, (int64_t) cur + room);
-+    if (room > 0 && cur >= ecache->max_bytes()) {
-+        return cur;
++    // hysteresis (docs/DECISIONS.md 73): a growth leaves a step free (the K/V takes it first) and comes only with a step or more
++    // on top (or to fill the cache); a shrink frees at least a step. A small change reallocates nothing, and the room a shrink
++    // makes is not taken back by the next growth
++    const int64_t step = (int64_t) ecache->step();
++    if (room > 0) {
++        const bool fills = cur + (size_t) room >= max;
++        if (!fills && room < 2*step) {
++            return cur;
++        }
++        room = fills ? room : room - step;
 +    }
++    const int64_t target = room >= 0 ? (int64_t) cur + room :
++        std::max<int64_t>(0, (int64_t) cur - std::max<int64_t>(-room, step));
 +    // the banks change: nothing may still read them
 +    if (sched) {
 +        ggml_backend_sched_synchronize(sched.get());
@@ -9810,6 +9893,23 @@ index ea20062a6..31238926e 100644
 +        real = env ? (int64_t) atoll(env) * 1024 * 1024 - (int64_t) ecache->bytes() : (int64_t) ecache->max_bytes();
 +    }
 +    ecache_fit(real, "the free device memory");
++}
++
++size_t llama_context::ecache_resize(size_t bytes) {
++    if (!ecache || ecache->released()) {
++        return 0;
++    }
++    if (sched) {
++        ggml_backend_sched_synchronize(sched.get());
++    }
++    const size_t cur = ecache->bytes();
++    const size_t now = ecache->resize(bytes, "requested");
++    if (now != cur) {
++        gf_res_prev_active = nullptr;
++        moe_trace_placement("cache");
++    }
++    ecache_static_done = true; // the request stands until the zone rule or an unpark sizes it again
++    return now;
 +}
 +
 +void llama_context::ecache_report(int slot, int task) {
@@ -10072,10 +10172,13 @@ index ea20062a6..31238926e 100644
 +        }
 +    }
 +
-     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
-         ggml_backend_t             backend = backend_ptrs[i];
-         ggml_backend_buffer_type_t buft    = backend_buft[i];
-@@ -942,6 +1988,8 @@ void llama_context::sched_reserve() {
++    for (size_t i = 0; i < backend_ptrs.size(); ++i) {
++        ggml_backend_t             backend = backend_ptrs[i];
++        ggml_backend_buffer_type_t buft    = backend_buft[i];
+         if (!model.no_alloc()) {
+             backend_buf_exp_size[i] = ggml_backend_sched_get_buffer_size(sched.get(), backend);
+         }
+@@ -942,6 +2023,8 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -10084,7 +10187,7 @@ index ea20062a6..31238926e 100644
  }
  
  void llama_context::synchronize() {
-@@ -1688,7 +2736,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1688,7 +2771,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
@@ -10114,7 +10217,7 @@ index ea20062a6..31238926e 100644
          //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
  
          // with pipeline parallelism, the previous graph_compute_async may still be running
-@@ -1724,7 +2793,21 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1724,7 +2828,21 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
              return nullptr;
          }
  
@@ -10137,7 +10240,7 @@ index ea20062a6..31238926e 100644
      }
  
      // set the input data for the input tensors
-@@ -1737,6 +2820,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1737,6 +2855,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
      }
  
@@ -10166,7 +10269,7 @@ index ea20062a6..31238926e 100644
      const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
      if (status != GGML_STATUS_SUCCESS) {
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
-@@ -1744,12 +2849,51 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1744,12 +2884,52 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          return nullptr;
      }
  
@@ -10175,6 +10278,7 @@ index ea20062a6..31238926e 100644
 +        const int n_ot = ggml_backend_sched_get_overlap_times(sched.get(), &ot);
 +        if (ecache_timed) {
 +            ggml_backend_sched_set_overlap(sched.get(), true, false);
++            ecache->set_graph_info(ggml_backend_sched_get_n_splits(sched.get()), n_ot);
 +            for (int i = 0; i < n_ot; ++i) {
 +                const char * name = ot[i].cpu_node ? ggml_get_name(ot[i].cpu_node) : "";
 +                const char * dash = strrchr(name, '-');
@@ -10218,7 +10322,7 @@ index ea20062a6..31238926e 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -1998,11 +3142,21 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
+@@ -1998,11 +3178,21 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
  }
  
  int llama_context::decode(const llama_batch_ext & batch_inp) {
@@ -10240,7 +10344,7 @@ index ea20062a6..31238926e 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -2089,6 +3243,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2089,6 +3279,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      }
      embd_seq.clear();
  
@@ -10277,7 +10381,7 @@ index ea20062a6..31238926e 100644
      if (t_compute_start_us == 0) {
          t_compute_start_us = ggml_time_us();
      }
-@@ -2097,8 +3281,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2097,8 +3317,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -10286,19 +10390,19 @@ index ea20062a6..31238926e 100644
      bool did_optimize = false;
  
      // handle any pending shifts/copies
-@@ -2759,6 +3941,11 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
+@@ -2759,6 +3977,11 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
          }
      }
  
 +    // the mixed MoE layers of the expert cache: two sides of the expert part, the lookups and the count (docs/DECISIONS.md 72)
 +    if (model.hparams.n_expert > 0 && llama_expert_cache_params::enabled()) {
-+        res += model.hparams.n_layer()*(4*model.hparams.n_expert_used_max() + 64);
++        res += model.hparams.n_layer()*(6*model.hparams.n_expert_used_max() + 96);
 +    }
 +
      // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
      for (const auto & [seq_id, sampler] : sampling.samplers) {
          res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
-@@ -2922,6 +4109,8 @@ llm_graph_params llama_context::graph_params(
+@@ -2922,6 +4145,8 @@ llm_graph_params llama_context::graph_params(
          /*.mctx        =*/ mctx,
          /*.cross       =*/ &cross,
          /*.moe_cache   =*/ moe_cache.get(),
@@ -10307,7 +10411,7 @@ index ea20062a6..31238926e 100644
          /*.prec_policy =*/ &model.prec_policy,
          /*.hdmd        =*/ model.hdmd.rot.empty() ? nullptr : &model.hdmd,
          /*.layer_inp_dev =*/ layer_inp_dev,
-@@ -3038,10 +4227,12 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+@@ -3038,10 +4263,12 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
              last++;
          }
  
@@ -10323,7 +10427,7 @@ index ea20062a6..31238926e 100644
              if (n == 0) {
                  e++;
                  continue;
-@@ -3079,7 +4270,9 @@ llm_graph_cb llama_context::graph_get_cb() const {
+@@ -3079,7 +4306,9 @@ llm_graph_cb llama_context::graph_get_cb() const {
          // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
          // FIXME: fix in ggml_backend_sched
          const bool full_offload = model.n_gpu_layers() > model.hparams.n_layer_all;
@@ -10334,7 +10438,7 @@ index ea20062a6..31238926e 100644
              if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
                  const auto & dev_layer = model.dev_layer(il);
                  for (const auto & backend : backends) {
-@@ -3983,17 +5176,24 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
+@@ -3983,17 +5212,24 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
              ret[buft].context += size;
          }
      }
@@ -10361,7 +10465,7 @@ index ea20062a6..31238926e 100644
          }
      }
      return ret;
-@@ -4273,6 +5473,8 @@ llama_context_params llama_context_default_params() {
+@@ -4273,6 +5509,8 @@ llama_context_params llama_context_default_params() {
          /*.type_k                      =*/ GGML_TYPE_F16,
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
@@ -10370,7 +10474,7 @@ index ea20062a6..31238926e 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
-@@ -4758,6 +5960,1799 @@ bool llama_memory_can_shift(llama_memory_t mem) {
+@@ -4758,6 +5996,1803 @@ bool llama_memory_can_shift(llama_memory_t mem) {
      return mem->get_can_shift();
  }
  
@@ -10724,6 +10828,10 @@ index ea20062a6..31238926e 100644
 +
 +void llama_expert_cache_report(llama_context * ctx, int32_t slot, int32_t task) {
 +    ctx->ecache_report(slot, task);
++}
++
++size_t llama_expert_cache_resize(llama_context * ctx, size_t bytes) {
++    return ctx->ecache_resize(bytes);
 +}
 +
 +void llama_moe_trace_report(llama_context * ctx, int32_t slot, int32_t task) {
@@ -12171,7 +12279,7 @@ index ea20062a6..31238926e 100644
  
  // deprecated
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 39c5619df..54e4b8221 100644
+index 39c5619df..d4cf7ab42 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -8,6 +8,9 @@
@@ -12192,7 +12300,7 @@ index 39c5619df..54e4b8221 100644
  
  class llama_io_read_i;
  class llama_io_write_i;
-@@ -320,6 +324,17 @@ private:
+@@ -320,6 +324,18 @@ private:
      llama_memory_ptr memory;
      llama_moe_cache_ptr moe_cache;
  
@@ -12205,12 +12313,13 @@ index 39c5619df..54e4b8221 100644
 +    bool   ecache_below_max() const;         // the cache could take more device memory
 +    void   ecache_static_step();             // without the zones' budget: the cache follows the free device memory
 +    bool   ecache_static_done = false;
++    int64_t zones_ecache_keep = 0;           // the K/V growth of the batch about to run, kept from the cache's growth
 +    int    ecache_overlap_warned = 0;
 +
      // decode output (2-dimensional array: [n_outputs][n_vocab])
      buffer_view<float> logits = {nullptr, 0};
  
-@@ -379,6 +394,237 @@ private:
+@@ -379,6 +395,238 @@ private:
  
      bool sched_need_reserve = true;
  
@@ -12246,6 +12355,7 @@ index 39c5619df..54e4b8221 100644
 +    // starts again; the placement line, written if it changed since the last one
 +    void moe_trace_report(int slot, int task);
 +    void ecache_report(int slot, int task);
++    size_t ecache_resize(size_t bytes);
 +    void moe_trace_placement(const char * reason);
 +    size_t park_drop_demoted();
 +    // llama_move_device: the model's GPU part to another GPU device of the process (parked first, back unparked there)
@@ -12450,10 +12560,10 @@ index 39c5619df..54e4b8221 100644
      bool graph_has_logits = true;
 diff --git a/src/llama-expert-cache.cpp b/src/llama-expert-cache.cpp
 new file mode 100644
-index 000000000..1ab769521
+index 000000000..15c9398a6
 --- /dev/null
 +++ b/src/llama-expert-cache.cpp
-@@ -0,0 +1,1049 @@
+@@ -0,0 +1,1128 @@
 +#include "llama-expert-cache.h"
 +#include "llama-expert-policy.h"
 +
@@ -12489,6 +12599,7 @@ index 000000000..1ab769521
 +    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_TIMING")) { p.timing    = (uint32_t) std::max(0, atoi(v)); }
 +    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_MAX_MIB")) { p.max_bytes = (size_t) std::max(0.0, atof(v)*1048576.0); }
 +    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_LOG"))    { p.log_every = std::max(0, atoi(v)); }
++    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_STEP_MIB")) { p.step_bytes = (size_t) std::max(0.0, atof(v)*1048576.0); }
 +    return p;
 +}
 +
@@ -12502,7 +12613,17 @@ index 000000000..1ab769521
 +        std::chrono::steady_clock::now().time_since_epoch()).count();
 +}
 +
-+static constexpr size_t EC_PAD = 512; // read past the last expert (CUDA MMQ), zeroed
++static constexpr size_t EC_PAD  = 512;             // read past the last expert (CUDA MMQ), zeroed
++// the device allocation unit the budget books (2 MiB; LLAMA_EXPERT_CACHE_GRAN_KIB, a test aid for tiny models)
++static size_t ec_gran() {
++    static size_t g = 0;
++    if (g == 0) {
++        const char * v = getenv("LLAMA_EXPERT_CACHE_GRAN_KIB");
++        g = v && atoi(v) > 0 ? (size_t) atoi(v) * 1024 : (size_t) 2 << 20;
++    }
++    return g;
++}
++static constexpr int    EC_MIN_DROP = 8;          // a layer that shrinks drops at least this many slots
 +
 +// n experts (slots) of a [ne0, ne1, n_expert] tensor from slot s on, as a tensor of its own layout (for the copies)
 +static ggml_tensor ec_slots_view(const ggml_tensor * t, int64_t s, int64_t n) {
@@ -12587,6 +12708,9 @@ index 000000000..1ab769521
 +        // since the last report
 +        uint64_t r_total = 0, r_hit = 0, r_swaps = 0, r_swap_bytes = 0, r_timed = 0;
 +        double   r_cpu_us = 0, r_gpu_us = 0, r_copy_us = 0;
++        uint64_t r_idle = 0;        // timed tokens whose CPU side had no expert (every selection cached)
++        double   r_idle_us = 0;     // their CPU side time: the cost of a CPU side with nothing to do
++        uint64_t last_cpu_sel = 0;  // the CPU selections of the last ubatch (the counting op)
 +        uint64_t t_total = 0, t_hit = 0, t_swaps = 0; // since the start (exit line)
 +
 +        llama_expert_cache_layer g;
@@ -12624,7 +12748,8 @@ index 000000000..1ab769521
 +    uint64_t n_windows = 0;      // closed in this process
 +    uint64_t n_windows_loaded = 0;
 +    uint64_t r_tokens = 0, r_windows = 0;
-+    bool timing_next = false;    // the first generated ubatch of a timed window
++    bool timing_next = true;
++    int  g_splits = 0, g_pairs = 0; // the last timed generation graph: its splits and its overlapped pairs     // the next generated ubatch is timed (the first of a request, then every few windows)
 +    int64_t t_last_save = 0;
 +    bool stats_loaded = false;
 +    std::string stats_path;
@@ -12919,16 +13044,20 @@ index 000000000..1ab769521
 +        L.tables_dirty = false;
 +    }
 +
++    // a layer's buffer: the banks one after the other, then one free slot of the largest expert tensor (CUDA MMQ reads past
++    // the last expert of a bank: it reads the next bank or this slot, never unmapped memory), rounded to the driver's
++    // allocation unit (2 MiB) so the budget books what the device gives
 +    size_t layer_bank_bytes(const layer & L, int k) const {
 +        if (k <= 0) {
 +            return 0;
 +        }
 +        const size_t align = ggml_backend_buft_get_alignment(dev_buft);
-+        size_t res = 0;
++        size_t res = 0, tail = 0;
 +        for (const ggml_tensor * s : L.src) {
-+            res += GGML_PAD(s->nb[2]*k + EC_PAD, align);
++            res  += GGML_PAD(s->nb[2]*k, align);
++            tail  = std::max(tail, (size_t) s->nb[2]);
 +        }
-+        return res;
++        return GGML_PAD(res + tail + EC_PAD, ec_gran());
 +    }
 +
 +    size_t bytes() const {
@@ -12993,30 +13122,49 @@ index 000000000..1ab769521
 +        }
 +        finish_pending(true);
 +
-+        // the new slot counts: the best experts over all layers by counter per byte, the layers evenly on ties
++        // the new slot counts from the current ones: a growth adds the best other experts, a shrink drops the worst cached
++        // ones (at least EC_MIN_DROP from a layer that shrinks: fewer layers to reallocate); the content is the swaps' job
 +        std::vector<std::vector<int>> order(layers.size());
 +        std::vector<std::vector<double>> vals(layers.size());
 +        std::vector<size_t> eb(layers.size(), 0);
++        std::vector<int> cur(layers.size(), 0);
 +        for (int il : cached_il) {
 +            const layer & L = layers[il];
-+            order[il] = llama_ec::rank(L.c, cached_flags(L));
++            order[il] = llama_ec::keep_order(L.c, cached_flags(L));
 +            for (int e : order[il]) {
 +                vals[il].push_back(L.c[e]);
 +            }
-+            eb[il] = L.expert_bytes;
++            eb[il]  = L.expert_bytes;
++            cur[il] = L.k;
 +        }
-+        const std::vector<int> nk = llama_ec::allocate(vals, eb, [&](int il, int k) { return layer_bank_bytes(layers[il], k); }, target);
++        auto lbytes = [&](int il, int k) { return layers[il].ok ? layer_bank_bytes(layers[il], k) : (size_t) 0; };
++        const bool grow = target >= bytes();
++        std::vector<int> nk = llama_ec::adjust(vals, eb, lbytes, cur, target, grow ? 1 : EC_MIN_DROP);
++        if (grow) {
++            // a layer that grows has its old and its new buffer at once while the kept experts are copied: the largest one
++            // is booked too (a shrink frees first, it needs no more)
++            size_t transient = 0, used = 0;
++            for (int il : cached_il) {
++                used += lbytes(il, nk[il]);
++                if (nk[il] > cur[il]) {
++                    transient = std::max(transient, lbytes(il, cur[il]));
++                }
++            }
++            if (used + transient > target) {
++                nk = llama_ec::adjust(vals, eb, lbytes, cur, target > transient ? target - transient : 0, 1);
++            }
++        }
 +
 +        const int64_t t0 = ggml_time_us();
 +        const size_t before = bytes();
 +        int n_changed = 0;
-+        size_t uploaded = 0;
++        size_t uploaded = 0, n_copied = 0;
 +        for (int il : cached_il) {
 +            layer & L = layers[il];
 +            if (nk[il] == L.k) {
 +                continue;
 +            }
-+            if (!realloc_layer(L, nk[il], order[il], uploaded)) {
++            if (!realloc_layer(L, nk[il], order[il], uploaded, n_copied)) {
 +                LLAMA_LOG_WARN("%s: expert cache: layer %d: allocating %d slots failed, the layer keeps %d\n", __func__, il, nk[il], L.k);
 +                continue;
 +            }
@@ -13031,15 +13179,24 @@ index 000000000..1ab769521
 +                slots += layers[il].k;
 +            }
 +            LLAMA_LOG_INFO("%s: expert cache: %s: %.0f -> %.0f MiB (target %.0f MiB), %d slots (%d..%d per layer), %d layers reallocated, "
-+                "%.0f MiB uploaded, %.1f ms\n", __func__, why, before / 1048576.0, bytes() / 1048576.0, target / 1048576.0, slots, kmin, kmax,
-+                n_changed, uploaded / 1048576.0, (ggml_time_us() - t0) / 1000.0);
++                "%.0f MiB uploaded, %.0f MiB copied on the device, %.1f ms\n", __func__, why, before / 1048576.0, bytes() / 1048576.0,
++                target / 1048576.0, slots, kmin, kmax, n_changed, uploaded / 1048576.0, n_copied / 1048576.0, (ggml_time_us() - t0) / 1000.0);
 +        }
 +        return bytes();
 +    }
 +
-+    bool realloc_layer(layer & L, int k, const std::vector<int> & order, size_t & uploaded) {
-+        // the experts to keep: the best k (the order puts the cached ones first on ties)
++    bool realloc_layer(layer & L, int k, const std::vector<int> & order, size_t & uploaded, size_t & copied) {
++        // the experts to keep, in keep order (a shrink keeps cached ones only, a growth keeps every cached one)
 +        std::vector<int> keep(order.begin(), order.begin() + k);
++        // a shrink frees the old buffer first and uploads the kept experts from host memory: no second buffer on a full device
++        const bool shrink = k < L.k;
++        if (shrink) {
++            L.g.bank.clear();
++            L.bank.clear();
++            L.bbuf.reset();
++            L.bctx.reset();
++            std::fill(L.expert_slot.begin(), L.expert_slot.end(), -1);
++        }
 +
 +        ggml_context_ptr nctx;
 +        ggml_backend_buffer_ptr nbuf;
@@ -13048,9 +13205,14 @@ index 000000000..1ab769521
 +            ggml_init_params ip = { L.src.size()*ggml_tensor_overhead(), nullptr, true };
 +            nctx.reset(ggml_init(ip));
 +            const size_t align = ggml_backend_buft_get_alignment(dev_buft);
-+            size_t size = layer_bank_bytes(L, k);
-+            nbuf.reset(ggml_backend_buft_alloc_buffer(dev_buft, size));
++            nbuf.reset(ggml_backend_buft_alloc_buffer(dev_buft, layer_bank_bytes(L, k)));
 +            if (!nbuf) {
++                if (shrink) {
++                    // the layer lost its banks: it has no cached expert now
++                    L.k = 0; L.g.k = 0; L.slot_expert.clear();
++                    std::fill(L.pending.begin(), L.pending.end(), -1);
++                    write_tables(L, false);
++                }
 +                return false;
 +            }
 +            ggml_backend_buffer_set_label(nbuf.get(), "expert cache");
@@ -13066,7 +13228,7 @@ index 000000000..1ab769521
 +                if (ggml_backend_tensor_alloc(nbuf.get(), b, base + off) != GGML_STATUS_SUCCESS) {
 +                    return false;
 +                }
-+                off += GGML_PAD(s->nb[2]*k + EC_PAD, align);
++                off += GGML_PAD(s->nb[2]*k, align);
 +                nbank.push_back(b);
 +            }
 +        }
@@ -13085,6 +13247,7 @@ index 000000000..1ab769521
 +                    ggml_tensor tv_src = ec_slots_view(L.bank[i], L.expert_slot[e], 1);
 +                    ggml_tensor tv_dst = ec_slots_view(nbank[i], s, 1);
 +                    ggml_backend_tensor_copy(&tv_src, &tv_dst);
++                    copied += eb;
 +                } else {
 +                    ggml_backend_tensor_set(nbank[i], (const uint8_t *) L.src[i]->data + e*eb, s*eb, eb);
 +                    uploaded += eb;
@@ -13230,7 +13393,9 @@ index 000000000..1ab769521
 +        const int64_t n = ggml_nelements(a);
 +        const int32_t * ids = (const int32_t *) a->data;
 +        const int32_t * cpu = (const int32_t *) b->data;
++        L->last_cpu_sel = 0;
 +        for (int64_t i = 0; i < n; ++i) {
++            L->last_cpu_sel += cpu[i] != -1;
 +            const int32_t e = ids[i];
 +            if (e >= 0 && e < L->n_expert) {
 +                L->win_sel[e]++;
@@ -13353,6 +13518,8 @@ index 000000000..1ab769521
 +
 +ggml_backend_dev_t llama_expert_cache::device() const { return pimpl->dev; }
 +
++size_t llama_expert_cache::step() const { return pimpl->params.step_bytes; }
++
 +ggml_custom2_op_t llama_expert_cache::count_fn() { return impl::count; }
 +
 +void llama_expert_cache::warn_once(int il, const char * why) const {
@@ -13396,7 +13563,7 @@ index 000000000..1ab769521
 +    }
 +    pimpl->win_tokens += n_tokens;
 +    pimpl->r_tokens   += n_tokens;
-+    pimpl->timing_next = false;
++    pimpl->timing_next = false; // the next timed token: every few windows, and the first of the next request (report)
 +    if (pimpl->win_tokens < pimpl->params.window) {
 +        return false;
 +    }
@@ -13409,6 +13576,11 @@ index 000000000..1ab769521
 +    return pimpl->timing_next && !pimpl->released;
 +}
 +
++void llama_expert_cache::set_graph_info(int n_splits, int n_pairs) {
++    pimpl->g_splits = n_splits;
++    pimpl->g_pairs  = n_pairs;
++}
++
 +void llama_expert_cache::add_timing(int il, int64_t cpu_us, int64_t gpu_us, int64_t copy_us) {
 +    if (il < 0 || il >= (int) pimpl->layers.size() || !pimpl->layers[il].ok) {
 +        return;
@@ -13416,6 +13588,10 @@ index 000000000..1ab769521
 +    auto & L = pimpl->layers[il];
 +    L.r_timed++;
 +    L.r_cpu_us  += cpu_us;
++    if (L.last_cpu_sel == 0) {
++        L.r_idle++;
++        L.r_idle_us += cpu_us;
++    }
 +    L.r_gpu_us  += gpu_us > 0 ? gpu_us : 0;
 +    L.r_copy_us += copy_us;
 +}
@@ -13463,8 +13639,8 @@ index 000000000..1ab769521
 +        return;
 +    }
 +    uint64_t tot = 0, hit = 0, sw = 0, swb = 0;
-+    double cpu = 0, gpu = 0, cpy = 0;
-+    uint64_t timed = 0;
++    double cpu = 0, gpu = 0, cpy = 0, idle = 0;
++    uint64_t timed = 0, n_idle = 0, idle_layers = 0;
 +    for (int il : P.cached_il) {
 +        auto & L = P.layers[il];
 +        // the window still open counts here too
@@ -13474,20 +13650,33 @@ index 000000000..1ab769521
 +            cpu += L.r_cpu_us / L.r_timed; gpu += L.r_gpu_us / L.r_timed; cpy += L.r_copy_us / L.r_timed;
 +            timed = std::max(timed, L.r_timed);
 +        }
-+        LLAMA_LOG_INFO("expert_cache: slot %d, task %d: layer %d: %d slots, hit %.1f%% of %llu, %llu swaps (%.1f MiB)%s\n", slot, task, il,
++        if (L.r_idle > 0) {
++            idle += L.r_idle_us / L.r_idle;
++            n_idle += L.r_idle;
++            idle_layers++;
++        }
++        LLAMA_LOG_INFO("expert_cache: slot %d, task %d: layer %d: %d slots, hit %.1f%% of %llu, %llu swaps (%.1f MiB)%s%s\n", slot, task, il,
 +            L.k, lt ? 100.0*lh/lt : 0.0, (unsigned long long) lt, (unsigned long long) L.r_swaps, L.r_swap_bytes / 1048576.0,
 +            L.r_timed ? format(", per token: CPU %.3f ms, device %.3f ms, sync %.3f ms (%llu timed)", L.r_cpu_us / L.r_timed / 1000.0,
-+                L.r_gpu_us / L.r_timed / 1000.0, L.r_copy_us / L.r_timed / 1000.0, (unsigned long long) L.r_timed).c_str() : "");
++                L.r_gpu_us / L.r_timed / 1000.0, L.r_copy_us / L.r_timed / 1000.0, (unsigned long long) L.r_timed).c_str() : "",
++            L.r_idle ? format(", CPU side with no expert to compute %.3f ms (%llu tokens)", L.r_idle_us / L.r_idle / 1000.0,
++                (unsigned long long) L.r_idle).c_str() : "");
 +        L.r_total = L.r_hit = L.r_swaps = L.r_swap_bytes = L.r_timed = 0;
 +        L.r_cpu_us = L.r_gpu_us = L.r_copy_us = 0;
++        L.r_idle = 0;
++        L.r_idle_us = 0;
 +        L.t_total += L.win_total; L.t_hit += L.win_hit;
 +        L.win_total = L.win_hit = 0; // the open window's counters are kept (win_sel), its hit share is reported here
 +    }
 +    LLAMA_LOG_INFO("expert_cache: slot %d, task %d: summary: %llu tokens in %llu windows, hit %.1f%% of %llu selections, %llu swaps (%.1f MiB), "
 +        "cache %.0f MiB%s\n", slot, task, (unsigned long long) P.r_tokens, (unsigned long long) P.r_windows, tot ? 100.0*hit/tot : 0.0,
 +        (unsigned long long) tot, (unsigned long long) sw, swb / 1048576.0, P.bytes() / 1048576.0,
-+        timed ? format(", per token over the layers: CPU %.2f ms, device %.2f ms, sync %.2f ms", cpu / 1000.0, gpu / 1000.0, cpy / 1000.0).c_str() : "");
++        timed ? format(", per token over the layers: CPU %.2f ms, device %.2f ms, sync %.2f ms; the graph of a token: %d splits, %d device/CPU "
++            "pairs overlapped (timed: one side after the other)%s", cpu / 1000.0, gpu / 1000.0, cpy / 1000.0, P.g_splits, P.g_pairs,
++            idle_layers ? format("; a CPU side with no expert to compute: %.3f ms per layer (%llu layer tokens)", idle / idle_layers / 1000.0,
++                (unsigned long long) n_idle).c_str() : "").c_str() : "");
 +    P.r_tokens = P.r_windows = 0;
++    P.timing_next = true; // the first generated token of the next request
 +}
 +
 +void llama_expert_cache::save(const char * why) {
@@ -13505,10 +13694,10 @@ index 000000000..1ab769521
 +}
 diff --git a/src/llama-expert-cache.h b/src/llama-expert-cache.h
 new file mode 100644
-index 000000000..10054e8bb
+index 000000000..df32358ef
 --- /dev/null
 +++ b/src/llama-expert-cache.h
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,132 @@
 +#pragma once
 +
 +// Expert cache (docs/DECISIONS.md 72): the expert weights of the MoE layers stay in host memory (repacked for the CPU, and
@@ -13537,6 +13726,7 @@ index 000000000..10054e8bb
 +    int         save_s    = 300;   // LLAMA_EXPERT_CACHE_SAVE_S: save at most this often while generating (0 = only park/exit)
 +    uint32_t    timing    = 8;     // LLAMA_EXPERT_CACHE_TIMING: one token of every N windows timed per layer (0 = never)
 +    size_t      max_bytes = 0;     // LLAMA_EXPERT_CACHE_MAX_MIB: upper limit of the device cache (0 = none)
++    size_t      step_bytes = (size_t) 256 << 20; // LLAMA_EXPERT_CACHE_STEP_MIB: a resize grows only by this much or more, a shrink frees at least this much
 +    int         log_every = 1;     // LLAMA_EXPERT_CACHE_LOG: a window line every N windows (0 = none)
 +
 +    static llama_expert_cache_params from_env();
@@ -13596,6 +13786,7 @@ index 000000000..10054e8bb
 +    size_t max_bytes() const;
 +    size_t table_bytes() const;
 +    size_t min_step() const;
++    size_t step() const; // the hysteresis of the resizes (LLAMA_EXPERT_CACHE_STEP_MIB)
 +    ggml_backend_dev_t device() const;
 +
 +    // resize to at most `target` bytes of banks (the best experts by the counters); the caller synchronized the device;
@@ -13615,6 +13806,7 @@ index 000000000..10054e8bb
 +    // the scheduler's timing request for the next graph (one token per timed window), and the times it measured
 +    bool want_timing() const;
 +    void add_timing(int il, int64_t cpu_us, int64_t gpu_us, int64_t copy_us);
++    void set_graph_info(int n_splits, int n_pairs);
 +
 +    // the experts of a host weight (or of its host copy) that are in the cache, from expert e up to last, copied to dst
 +    // on the device (the op offload of a prompt); returns the number copied from e on, 0 if e is not cached
@@ -13640,10 +13832,10 @@ index 000000000..10054e8bb
 +using llama_expert_cache_ptr = std::unique_ptr<llama_expert_cache>;
 diff --git a/src/llama-expert-policy.h b/src/llama-expert-policy.h
 new file mode 100644
-index 000000000..3926ac69c
+index 000000000..3d86def37
 --- /dev/null
 +++ b/src/llama-expert-policy.h
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,235 @@
 +#pragma once
 +
 +// The pure parts of the expert cache (docs/DECISIONS.md 72): the decaying counters, the choice of the swaps, the split of a
@@ -13747,6 +13939,87 @@ index 000000000..3926ac69c
 +    return k;
 +}
 +
++// the experts of a layer in keep order: the cached ones from the best to the worst, then the others from the best; a
++// layer with k slots keeps the first k (a shrink drops the worst cached ones, a growth adds the best others: no other change,
++// the content follows the counters by the swaps)
++inline std::vector<int> keep_order(const std::vector<double> & c, const std::vector<bool> & cached) {
++    std::vector<int> in, out;
++    for (size_t e = 0; e < c.size(); ++e) {
++        (cached[e] ? in : out).push_back((int) e);
++    }
++    auto best = [&](int a, int b) { return c[a] > c[b] || (c[a] == c[b] && a < b); };
++    std::sort(in.begin(), in.end(), best);
++    std::sort(out.begin(), out.end(), best);
++    in.insert(in.end(), out.begin(), out.end());
++    return in;
++}
++
++// a resize from the slot counts `cur` toward `target` bytes, the layers' values in keep order (vals[il][i]: the counter of
++// the i-th expert to keep), bytes(il, k) the layer's device bytes:
++//   - above the target: the worst kept slots go (by counter per byte), at least `min_drop` from a layer that shrinks (fewer
++//     layers to reallocate), until within the target;
++//   - below: the best next slots come while they fit;
++// a layer only shrinks or only grows: its other experts stay.
++inline std::vector<int> adjust(const std::vector<std::vector<double>> & vals, const std::vector<size_t> & expert_bytes,
++        const std::function<size_t(int il, int k)> & bytes, std::vector<int> cur, size_t target, int min_drop = 1) {
++    const int n = (int) vals.size();
++    size_t used = 0;
++    for (int il = 0; il < n; ++il) {
++        used += bytes(il, cur[il]);
++    }
++    if (used > target) {
++        struct cand { double v; int il; };
++        auto worse = [](const cand & a, const cand & b) { return a.v > b.v || (a.v == b.v && a.il < b.il); };
++        std::priority_queue<cand, std::vector<cand>, decltype(worse)> pq(worse);
++        for (int il = 0; il < n; ++il) {
++            if (cur[il] > 0) {
++                pq.push({ vals[il][cur[il] - 1] / (double) std::max<size_t>(1, expert_bytes[il]), il });
++            }
++        }
++        while (used > target && !pq.empty()) {
++            const int il = pq.top().il;
++            pq.pop();
++            // a layer that shrinks drops min_drop slots (or all it has), the worst ones
++            const int to = std::max(0, cur[il] - std::max(1, min_drop));
++            used -= bytes(il, cur[il]) - bytes(il, to);
++            cur[il] = to;
++            if (cur[il] > 0) {
++                pq.push({ vals[il][cur[il] - 1] / (double) std::max<size_t>(1, expert_bytes[il]), il });
++            }
++        }
++        return cur;
++    }
++    // growth: the allocation from the current counts
++    std::vector<int> k = cur;
++    struct cand { double v; int k; int il; };
++    auto worse = [](const cand & a, const cand & b) {
++        if (a.v != b.v) { return a.v < b.v; }
++        if (a.k != b.k) { return a.k > b.k; }
++        return a.il > b.il;
++    };
++    std::priority_queue<cand, std::vector<cand>, decltype(worse)> pq(worse);
++    auto push = [&](int il) {
++        if (k[il] < (int) vals[il].size()) {
++            pq.push({ vals[il][k[il]] / (double) std::max<size_t>(1, expert_bytes[il]), k[il], il });
++        }
++    };
++    for (int il = 0; il < n; ++il) {
++        push(il);
++    }
++    while (!pq.empty()) {
++        const cand c = pq.top();
++        pq.pop();
++        const size_t add = bytes(c.il, k[c.il] + 1) - bytes(c.il, k[c.il]);
++        if (used + add > target) {
++            continue;
++        }
++        used += add;
++        k[c.il]++;
++        push(c.il);
++    }
++    return k;
++}
++
 +// statistics file (text): "llama-expert-stats 1", "windows W layers L experts E", then "L <il> <counter> ..." per layer
 +inline std::string stats_write(uint64_t windows, int n_layer, int n_expert, const std::map<int, std::vector<double>> & layers) {
 +    std::string r = "llama-expert-stats 1\nwindows " + std::to_string(windows) + " layers " + std::to_string(n_layer) +
@@ -13813,7 +14086,7 @@ index b55c0c357..4b24d98b6 100644
  LLAMA_API struct ggml_cgraph * llama_graph_reserve(
          struct llama_context * ctx,
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index b99370e2d..7d65f2257 100644
+index b99370e2d..131193085 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -3,6 +3,7 @@
@@ -13832,7 +14105,7 @@ index b99370e2d..7d65f2257 100644
      prec_policy      (params.prec_policy),
      hdmd             (params.hdmd),
      layer_inp_dev    (params.layer_inp_dev),
-@@ -2413,224 +2415,319 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2413,224 +2415,338 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      // the experts of host-resident layers may be read from the MoE cache
      ggml_tensor * slots = build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, il);
  
@@ -13849,9 +14122,28 @@ index b99370e2d..7d65f2257 100644
 +    auto experts_sum = [&](ggml_tensor * x,
 +            ggml_tensor * wu, ggml_tensor * wg, ggml_tensor * wgu, ggml_tensor * wd,
 +            ggml_tensor * bu, ggml_tensor * bg, ggml_tensor * bgu, ggml_tensor * bd,
-+            ggml_tensor * ids_mm, ggml_tensor * ids_b, ggml_tensor * mm_slots, ggml_tensor * w_moe, const char * pfx) -> ggml_tensor * {
++            ggml_tensor * ids_mm, ggml_tensor * ids_b, ggml_tensor * mm_slots, ggml_tensor * w_moe, const char * pfx,
++            bool flat = false) -> ggml_tensor * {
 +        auto cbn = [&](ggml_tensor * t, const char * n) {
 +            cb(t, (std::string(pfx) + n).c_str(), il);
++        };
++        // flat (the device side of the mixed path): every (token, position) pair a row of its own with one expert, so no
++        // token reads a slot twice (the uncached selections share a slot; a duplicate id per token is undefined for the
++        // CUDA/HIP MMQ, [TAG_MUL_MAT_ID_DUPLICATE_ID]); the result back to [n_out, n_expert_used, n_tokens]
++        auto mm_id = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * w_s) -> ggml_tensor * {
++            if (!flat) {
++                return build_lora_mm_id(w, x, ids_mm, w_s, mm_slots);
++            }
++            const int64_t n_used = ids_mm->ne[0];
++            if (x->ne[1] != n_used) {
++                x = ggml_repeat_4d(ctx0, x, x->ne[0], n_used, n_tokens, 1);
++            } else if (!ggml_is_contiguous(x)) {
++                x = ggml_cont(ctx0, x);
++            }
++            x = ggml_reshape_3d(ctx0, x, x->ne[0], 1, n_used*n_tokens);
++            ggml_tensor * ids1 = ggml_reshape_2d(ctx0, ids_mm, 1, n_used*n_tokens);
++            ggml_tensor * r = build_lora_mm_id(w, x, ids1, w_s, nullptr);
++            return ggml_reshape_3d(ctx0, r, r->ne[0], n_used, n_tokens);
 +        };
 +        ggml_tensor * h = x;
 +
@@ -13873,7 +14165,7 @@ index b99370e2d..7d65f2257 100644
 -        cb(gate_up, "ffn_moe_gate_up", il);
 +        if (wgu) {
 +            // merged gate_up path: one mul_mat_id, then split into gate and up views
-+            ggml_tensor * gate_up = build_lora_mm_id(wgu, h, ids_mm, up_exps_s, mm_slots); // [n_ff*2, n_expert_used, n_tokens]
++            ggml_tensor * gate_up = mm_id(wgu, h, up_exps_s); // [n_ff*2, n_expert_used, n_tokens]
 +            cbn(gate_up, "gate_up");
  
 -        if (up_exps_s) {
@@ -13908,7 +14200,7 @@ index b99370e2d..7d65f2257 100644
 +            cbn(up, "up");
 +        } else {
 +            // separate gate and up path
-+            up = build_lora_mm_id(wu, h, ids_mm, up_exps_s, mm_slots); // [n_ff, n_expert_used, n_tokens]
++            up = mm_id(wu, h, up_exps_s); // [n_ff, n_expert_used, n_tokens]
 +            cbn(up, "up");
  
 -        if (up_exps_s) {
@@ -13934,7 +14226,7 @@ index b99370e2d..7d65f2257 100644
 -            cur = up;
 -        }
 +            if (wg) {
-+                h = build_lora_mm_id(wg, h, ids_mm, gate_exps_s, mm_slots); // [n_ff, n_expert_used, n_tokens]
++                h = mm_id(wg, h, gate_exps_s); // [n_ff, n_expert_used, n_tokens]
 +                cbn(h, "gate");
 +            } else {
 +                h = up;
@@ -13956,9 +14248,9 @@ index b99370e2d..7d65f2257 100644
 +            }
          }
 -    }
--
--    const bool has_gate = gate_exps || gate_up_exps;
  
+-    const bool has_gate = gate_exps || gate_up_exps;
+-
 -    switch (type_op) {
 -        case LLM_FFN_SILU:
 -            if (gate_exps) {
@@ -14133,7 +14425,7 @@ index b99370e2d..7d65f2257 100644
 -        default:
 -            GGML_ABORT("fatal error");
 -    }
-+            experts = build_lora_mm_id(wd, h, ids_mm, down_exps_s, mm_slots); // [n_embd, n_expert_used, n_tokens]
++            experts = mm_id(wd, h, down_exps_s); // [n_embd, n_expert_used, n_tokens]
 +            //ggml_prec_set_src(experts, GGML_PREC_BF16, 1); // (see TODO above)
 +            cbn(experts, "down");
  
@@ -14323,7 +14615,7 @@ index b99370e2d..7d65f2257 100644
 +            ggml_tensor * out_dev = experts_sum(cur,
 +                pick(ec->bank, up_exps), pick(ec->bank, gate_exps), pick(ec->bank, gate_up_exps), pick(ec->bank, down_exps),
 +                pick(ec->dev, up_exps_b), pick(ec->dev, gate_exps_b), pick(ec->dev, gate_up_exps_b), pick(ec->dev, down_exps_b),
-+                ids_dev, ids, nullptr, w_dev, "ffn_moe_dev_");
++                ids_dev, ids, nullptr, w_dev, "ffn_moe_dev_", true);
 +            ggml_build_forward_expand(gf, out_dev);
 +            set_backend(n_dev0, ec->backend);
 +
@@ -14335,7 +14627,7 @@ index b99370e2d..7d65f2257 100644
      }
  
      cb(moe_out, "ffn_moe_out", il);
-@@ -2638,6 +2735,39 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2638,6 +2754,39 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      return moe_out;
  }
  
@@ -20275,10 +20567,10 @@ index 45d9a3eda..85e782c30 100644
      run("test_buft_alloc_buffer_n_views", test_buft_alloc_buffer_n_views);
 diff --git a/tests/test-expert-cache.cpp b/tests/test-expert-cache.cpp
 new file mode 100644
-index 000000000..f343ad38e
+index 000000000..25211f610
 --- /dev/null
 +++ b/tests/test-expert-cache.cpp
-@@ -0,0 +1,519 @@
+@@ -0,0 +1,609 @@
 +// dual-buffer fork, the expert cache (docs/DECISIONS.md 72):
 +//   - the policy (src/llama-expert-policy.h): the decaying counters, the swap limit and margin, the split of a device budget
 +//     among the layers (a growth adds the best experts, a shrink drops the worst, the layers evenly without statistics), the
@@ -20287,7 +20579,9 @@ index 000000000..f343ad38e
 +//     part and all of its experts, with swaps every window; its logits are within a tolerance of the old path's (the cache
 +//     off, the same placement). On the CPU playing the device (LLAMA_EXPERT_CACHE_TEST_DEVICE=cpu: both sides one after the
 +//     other) and, if the build has a GPU, on the GPU (the two sides overlapped, one token per window timed);
-+//   - the statistics are saved at exit (LLAMA_EXPERT_CACHE_DIR) and the next load reads them.
++//   - the statistics are saved at exit (LLAMA_EXPERT_CACHE_DIR) and the next load reads them;
++//   - the banks reallocated between requests (shrink and growth, llama_expert_cache_resize), then single-token and 16-token
++//     ubatches on the mixed path: the logits as without the cache (nothing reads the freed banks).
 +
 +#include "ggml.h"
 +#include "ggml-backend.h"
@@ -20403,6 +20697,26 @@ index 000000000..f343ad38e
 +        k = llama_ec::allocate(v2, eb2, bytes2, 1150);
 +        CHECK(k[0] == 1 && k[1] == 1, "allocate, mixed sizes: %d %d", k[0], k[1]);
 +    }
++    // a resize from the current counts: a shrink drops the worst kept slots until within the target (several from a layer,
++    // at least min_drop at a time), a growth adds the best others; the keep order: the cached ones first
++    {
++        auto bytes = [](int, int k) { return (size_t) (k*100); };
++        std::vector<size_t> eb = { 100, 100 };
++        std::vector<std::vector<double>> v = { { 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 }, { 19, 18, 17, 16, 15, 14, 13, 12, 11, 10 } };
++        auto k = llama_ec::adjust(v, eb, bytes, { 10, 10 }, 1000);
++        CHECK(k[0] == 0 && k[1] == 10, "adjust, shrink: the worst go first: %d %d", k[0], k[1]);
++        k = llama_ec::adjust(v, eb, bytes, { 10, 10 }, 1500, 4);
++        CHECK(k[0] + k[1] <= 15 && k[0] % 4 == 2 && k[1] == 10, "adjust, shrink by 4: %d %d", k[0], k[1]);
++        k = llama_ec::adjust(v, eb, bytes, { 2, 3 }, 1000);
++        CHECK(k[0] == 2 && k[1] == 8, "adjust, growth from the current counts: %d %d", k[0], k[1]);
++        k = llama_ec::adjust(v, eb, bytes, { 2, 3 }, 500);
++        CHECK(k[0] == 2 && k[1] == 3, "adjust: at the target nothing changes: %d %d", k[0], k[1]);
++        std::vector<double> c = { 5, 1, 9, 3 };
++        std::vector<bool> cached = { 0, 1, 0, 1 };
++        auto o = llama_ec::keep_order(c, cached);
++        CHECK(o == std::vector<int>({ 3, 1, 2, 0 }), "keep order: the cached first: %d %d %d %d", o[0], o[1], o[2], o[3]);
++    }
++
 +    // statistics file: the round trip, and what does not fit
 +    {
 +        std::map<int, std::vector<double>> st = { { 0, { 1.5, 0, 2e-7 } }, { 2, { 3, 4, 5 } } };
@@ -20600,7 +20914,9 @@ index 000000000..f343ad38e
 +    llama_context * ctx = llama_init_from_model(model, cp);
 +    bool ok = ctx != nullptr;
 +    if (dyn) {
-+        ok = ok && run_request(ctx, 300, 12, 0, logits);
++        // a short request fills the cache, the long prompt after it needs room for its K/V
++        ok = ok && run_request(ctx, 9, 4, 0, logits);
++        ok = ok && run_request(ctx, 300, 12, 13, logits);
 +        llama_free(ctx);
 +        llama_model_free(model);
 +        return ok;
@@ -20612,6 +20928,45 @@ index 000000000..f343ad38e
 +    ok = ok && run_request(ctx, 5, 9, 21, logits);
 +    if (ok) {
 +        llama_expert_cache_report(ctx, 0, 2);
++    }
++    llama_free(ctx);
++    llama_model_free(model);
++    return ok;
++}
++
++// requests with the cache resized between them (down, up, down, up), each a 16-token prompt (a mixed-path ubatch of several
++// tokens) and single tokens
++static bool run_resizes(const std::string & path, bool gpu, std::vector<float> & logits, bool exps_gpu = false) {
++    llama_model_params mp = llama_model_default_params();
++    static const llama_model_tensor_buft_override ovr[] = {
++        { "\\.ffn_(up|down|gate|gate_up)_(ch|)exps", ggml_backend_cpu_buffer_type() },
++        { nullptr, nullptr },
++    };
++    mp.n_gpu_layers          = gpu ? 99 : 0;
++    mp.tensor_buft_overrides = gpu && !exps_gpu ? ovr : nullptr;
++    mp.use_extra_bufts       = true;
++    mp.dual_buffer           = true;
++    mp.load_mode             = LLAMA_LOAD_MODE_NONE;
++    llama_model * model = llama_model_load_from_file(path.c_str(), mp);
++    if (!model) {
++        return false;
++    }
++    llama_context_params cp = llama_context_default_params();
++    cp.n_ctx      = 256;
++    cp.n_batch    = 64;
++    cp.n_ubatch   = 64;
++    cp.n_threads  = 2;
++    cp.op_offload = false;
++    llama_context * ctx = llama_init_from_model(model, cp);
++    bool ok = ctx != nullptr;
++    const size_t sizes[] = { 0, 70u << 10, 4u << 20, 150u << 10, 4u << 20, 0 }; // 0 first: as loaded
++    int pos = 0;
++    for (size_t i = 0; ok && i < sizeof(sizes)/sizeof(sizes[0]); i++) {
++        if (i > 0) {
++            llama_expert_cache_resize(ctx, sizes[i]);
++        }
++        ok = run_request(ctx, 16, 4, pos, logits);
++        pos += 20;
 +    }
 +    llama_free(ctx);
 +    llama_model_free(model);
@@ -20677,7 +21032,8 @@ index 000000000..f343ad38e
 +        if (gpu && strcmp(mib, "4") == 0) {
 +            const double dd = max_diff(ref_dev, got);
 +            printf("%s, every expert cached against the old path with the experts on the GPU: %.3g\n", where, dd);
-+            CHECK(dd <= 1e-3*scale, "%s: every expert cached is the GPU's own result (%.3g)", where, dd);
++            // the device side runs one expert per row (no duplicate id per token): another kernel of the GPU than the old path's
++            CHECK(dd <= tol, "%s: every expert cached is within the GPU's own difference (%.3g)", where, dd);
 +        }
 +        CHECK(log_text.find("expert cache: 2 of 2 MoE layers") != std::string::npos, "%s, %s MiB: both layers cached", where, mib);
 +        CHECK(log_text.find("runs the old way") == std::string::npos, "%s, %s MiB: no layer runs the old way", where, mib);
@@ -20700,10 +21056,34 @@ index 000000000..f343ad38e
 +        }
 +    }
 +
++    // the banks reallocated between requests, then computed on (single tokens and 16-token ubatches)
++    {
++        set_env("LLAMA_EXPERT_CACHE_MAX_MIB", nullptr);
++        std::vector<float> ref_rs, got_rs;
++        set_env("LLAMA_EXPERT_CACHE", "0");
++        CHECK(run_resizes(path, gpu, ref_rs), "%s: the requests without the cache", where);
++        std::vector<float> ref_rs_dev;
++        double tol_rs = tol;
++        if (gpu) {
++            CHECK(run_resizes(path, gpu, ref_rs_dev, true), "%s: the requests with the experts on the GPU", where);
++            tol_rs = 1.25*max_diff(ref_rs, ref_rs_dev) + 1e-3*scale;
++        }
++        set_env("LLAMA_EXPERT_CACHE", nullptr);
++        log_text.clear();
++        CHECK(run_resizes(path, gpu, got_rs), "%s: the requests with the cache resized between them", where);
++        const int n_down = count_of(log_text, "requested: ");
++        const double d = max_diff(ref_rs, got_rs);
++        printf("%s, the cache resized between requests (%d resizes): max |logit difference| %.3g (tolerance %.3g)\n", where, n_down, d, tol_rs);
++        CHECK(d <= tol_rs, "%s, resized between requests: the logits differ by %.3g > %.3g", where, d, tol_rs);
++        CHECK(n_down >= 4, "%s: the resizes between the requests (%d)", where, n_down);
++        CHECK(log_text.find("MiB copied on the device") != std::string::npos, "%s: the resize lines", where);
++    }
++
 +    // a filled cache gives room to the KV (dynamic, a fixed budget of 1 MiB): the experts it keeps are copied on the device
 +    if (gpu) {
 +        set_env("LLAMA_ZONES_HEADROOM_MIB", "1");
 +        set_env("LLAMA_EXPERT_CACHE_MAX_MIB", nullptr);
++        set_env("LLAMA_EXPERT_CACHE_STEP_MIB", "0.01"); // a partial shrink (the default step would free the whole small cache)
 +        std::vector<float> ref_dyn, ref_dyn_dev, got_dyn;
 +        set_env("LLAMA_EXPERT_CACHE", "0");
 +        CHECK(run(path, gpu, ref_dyn, false, true), "%s: the dynamic KV run without the cache", where);
@@ -20717,6 +21097,7 @@ index 000000000..f343ad38e
 +        CHECK(d <= tol_dyn, "%s, dynamic KV: the logits differ by %.3g > %.3g", where, d, tol_dyn);
 +        CHECK(log_text.find("the KV or another allocation needs room") != std::string::npos, "%s, dynamic KV: the cache shrank", where);
 +        set_env("LLAMA_ZONES_HEADROOM_MIB", nullptr);
++        set_env("LLAMA_EXPERT_CACHE_STEP_MIB", nullptr);
 +    }
 +
 +    // the statistics: saved at exit, read by the next load
@@ -20768,6 +21149,7 @@ index 000000000..f343ad38e
 +        return 1;
 +    }
 +
++    set_env("LLAMA_EXPERT_CACHE_GRAN_KIB", "4"); // the 2 MiB device unit is larger than this model's experts
 +    llama_log_set(log_cb, nullptr);
 +    llama_backend_init();
 +
