@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 720d98855") {
-		t.Fatal("patch 003: the header does not name the fork commit 720d98855")
+	if !strings.Contains(header, "dual-buffer 9907591af") {
+		t.Fatal("patch 003: the header does not name the fork commit 9907591af")
 	}
 }
 
@@ -774,7 +774,7 @@ func TestDualbufPatchExpertCache(t *testing.T) {
 			"ggml_backend_event_wait(copy_backend, ev_compute);", "llama_ec::choose_swaps(", `".expert-stats"`, "llama_ec::keep_order(L.c, cached_flags(L))"},
 		"src/llama-expert-policy.h": {"inline std::vector<int> allocate(", "inline bool stats_read(", "inline void decay_add("},
 		"src/llama-graph.cpp": {"auto experts_sum = [&](", "ggml_backend_sched_split_before(sched, moe_out);", `"ffn_moe_cpu_"`, `"ffn_moe_dev_"`,
-			"llama_expert_cache::count_fn()", "ecache->warn_once(il, why);"},
+			"ec->onehot", "ecache->warn_once(il, why);"},
 		"ggml/src/ggml-backend.cpp": {"void ggml_backend_sched_set_overlap(", "ggml_backend_sched_reads_none(&splits[split_id + 1], split)",
 			"sched->split_before->count(node)"},
 		"src/llama-context.cpp": {"ecache_init();", "bool llama_context::zones_take(int64_t want) {", `ecache->save("park");`,
@@ -801,11 +801,34 @@ func TestDualbufPatchExpertCache(t *testing.T) {
 func TestDualbufPatchExpertCacheFixes(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"src/llama-graph.cpp":         {"auto mm_id = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * w_s) -> ggml_tensor * {", `ids_dev, ids, nullptr, w_dev, "ffn_moe_dev_", true);`},
-		"src/llama-expert-cache.cpp":  {"tail  = std::max(tail, (size_t) s->nb[2]);", "llama_ec::adjust(vals, eb, lbytes, cur, target", `ec_env("LLAMA_EXPERT_CACHE_STEP_MIB")`, "a CPU side with no expert to compute"},
+		"src/llama-expert-cache.cpp":  {"tail  = std::max(tail, (size_t) s->nb[2]);", "llama_ec::adjust(vals, eb, lbytes, cur, target", `ec_env("LLAMA_EXPERT_CACHE_STEP_MIB")`, "the CPU side skipped in"},
 		"src/llama-expert-policy.h":   {"inline std::vector<int> adjust(", "inline std::vector<int> keep_order("},
 		"src/llama-context.cpp":       {"zones_ecache_keep", "if (!fills && room < 2*step) {", "size_t llama_expert_cache_resize(llama_context * ctx, size_t bytes) {"},
 		"ggml/src/ggml-backend.cpp":   {"static void ggml_backend_sched_copy_inputs_cpu(", "sched->h2d_pending[split_backend_id] = true;"},
 		"tests/test-expert-cache.cpp": {"the cache resized between requests", "adjust, shrink by 4"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 153: the CPU side of a mixed layer skipped when every selection is cached, the counts on the device, a fully
+// cached layer on the device only, the time of a token split by split, the prompt's large batches on the mixed path
+func TestDualbufPatchExpertCacheSkip(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"ggml/src/ggml-backend.cpp": {"void ggml_backend_sched_set_skip_callback(", "sched->callback_skip(&split->graph, sched->callback_skip_user_data)",
+			"bd.dev_us += tb2 - tb1;"},
+		"src/llama-context.cpp": {"bool llama_context::sched_skip_cpu(ggml_cgraph * graph, void * user_data) {", "if (feeds.size() != in_split.size()) {",
+			"ecache->set_breakdown(bd, wall);", `getenv("LLAMA_EXPERT_CACHE_CPU_THREADS")`},
+		"src/llama-graph.cpp": {`cb(out_cpu, "ffn_moe_cpu_out", il);`, "cnt = ggml_cpy(ctx0, ggml_add(ctx0, ec->cnt, cs), ec->cnt);",
+			"moe_out = device_side();"},
+		"src/llama-expert-cache.cpp": {"void read_counts() {", "bool update_prefill() {", "a token, every split on its own:",
+			`ec_env("LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT")`, `ec_env("LLAMA_EXPERT_CACHE_OVERLAP")`},
+		"tests/test-expert-cache.cpp": {"the share of the skipped CPU sides", "the prompt's large batches on the mixed path", "counts %g selections"},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

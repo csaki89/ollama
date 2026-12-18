@@ -1,4 +1,4 @@
-# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148; a MoE nyers adatai fájlba: DECISIONS 149, 150; az expert-cache: DECISIONS 151, 152)
+# A súlyok példányai a RAM-ban, a hideg betöltés ideje és a MoE-expertek használata (felmérés, DECISIONS 145, 147; a hideg betöltés gyorsítása: DECISIONS 148; a MoE nyers adatai fájlba: DECISIONS 149, 150; az expert-cache: DECISIONS 151, 152, 153)
 
 Állapot: felmérés; az 5. pont 1–3. gyorsítása megvalósult (DECISIONS 148, fork DECISIONS 69), a többi pont csak naplózás (llama.cpp fork DECISIONS 67 és 68, Ollama DECISIONS 145 és 147). A számok egy NAS-napló `model buffer size` soraiból és a betöltő forrásából (`src/llama-model-loader.cpp`, `create_tensor` / `buft_for_tensor`) származnak, auto zones + dual-buffer + `--park` mellett, rövid (4096 cellás) kezdő KV-val.
 
@@ -292,7 +292,7 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
    - **Prompt-feldolgozás:** nagy batch-nél szinte minden expert kell, ott a dual-buffer / op offload marad, a vágás nem számít.
    - **A halmaz cseréje** új permutációt jelent, vagyis újratöltést. A betöltések között a statisztika mentése és betöltése kell.
 
-### Megvalósítva: expert-cache (DECISIONS 151, 152, fork DECISIONS 72, 73; alapból bekapcsolva)
+### Megvalósítva: expert-cache (DECISIONS 151–153, fork DECISIONS 72–74; alapból bekapcsolva)
 
 A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) alapján a fenti 1. és 2. pont helyett egy saját cache készült. A `mul_mat_id` kettévágása nem kell hozzá, mert az upstream CPU-kernel a -1 azonosítót kihagyja. A tenzorok átrendezése sem kell, mert a GPU-oldal slotokkal dolgozik.
 
@@ -318,6 +318,10 @@ A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) a
 | `LLAMA_EXPERT_CACHE_TIMING` | `8` | a kérés első generált tokenje és minden N. ablakban egy token rétegenként időzítve (a két oldal egymás után) |
 | `LLAMA_EXPERT_CACHE_LOG` | `1` | ablaksor minden N. ablakban (`0`: nincs) |
 | `LLAMA_EXPERT_CACHE_COPY_STREAM` | `1` | `0`: a cserék feltöltése a compute stream-en |
+| `LLAMA_EXPERT_CACHE_OVERLAP` | `1` | `0`: a GPU-oldal a routerrel egy splitben, a CPU-oldal utána (MoE-rétegenként egy split kevesebb, átfedés nélkül) |
+| `LLAMA_EXPERT_CACHE_PREFILL` | `1` | `0`: a prompt nagy batch-ei a régi úton (op offload) |
+| `LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT` | `0.8` | a prompt nagy batch-ei a vegyes úton, ha a számlálók szerint várt találat legalább ennyi |
+| `LLAMA_EXPERT_CACHE_CPU_THREADS` | `0` | a CPU-oldal szálai generáláskor (0: mind) |
 
 **Naplósorok** (`docker logs`, a llama-server sorai):
 - `expert cache: N of M MoE layers, E experts each, X MiB per expert, all experts Y MiB; window ..., decay ..., swaps per layer and window, adapt on|off, swaps on a copy stream|on the compute stream; statistics <fájl> (loaded, W windows | none yet)`: induláskor;
@@ -327,6 +331,8 @@ A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) a
 - `zones_state (...)`: benne `expert cache C MiB (S slots of L layers)`;
 - `save: expert cache: statistics saved (periodic|park|exit): <fájl>`; leálláskor `expert cache: N windows, hit X% of M selections, S swaps`;
 - WARN: `layer L is not cached (...)`, `layer L runs the old way (...)`, `the scheduler did not overlap the device and the CPU side` (mérő módban, eval callbackkel várható).
+
+**A CPU-oldal kihagyása és a token bontása** (DECISIONS 153): ha egy rétegben minden választás cache-elt, a CPU-oldal nem fut (a kérés összesítője: `the CPU side skipped in x% of the mixed layer tokens`); a teljesen cache-elt réteg tisztán a GPU-n fut. A következő sor egy tokent splitenként mérve bont: `a token, every split on its own: T ms = the MoE pairs … + the device splits outside the pairs … in N splits (… per split) + their input copies … + CPU splits outside the pairs … + the rest …; S splits, P pairs; an overlapped token: W ms`. A prompt nagy batch-ei 80% várt találat fölött a vegyes úton mennek (`update_prefill: … the prompt's large batches take the mixed path …`), az összesítő a prompt találati arányát is mutatja.
 
 **Váltások és szinkronok tokenenként** (DECISIONS 152): a vegyes úton MoE-rétegenként három split (GPU: attention, router, keresések; CPU: a nem cache-elt expertek; GPU: a cache-elt expertek, majd az összeg a következő réteggel), egy GPU→CPU várakozás (a CPU-oldal bemenetei egyszerre), egy CPU-gráf-indítás és egy aszinkron feltöltés. A qwen3-coder 48 MoE-rétegével ez tokenenként kb. 145 split és 48 várakozás; az egész-réteges elhelyezésnél tokenenként néhány split és várakozás (a CPU-rétegek egy tömbben). Magas találati aránynál a rétegenkénti fix költség (várakozás, szálindítás, barrierek) dönti el a sebességet, nem a sávszélesség: ezt a rétegenkénti `sync` és a `CPU side with no expert to compute` idő mutatja.
 

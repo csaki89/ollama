@@ -403,3 +403,15 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - **Időzítés:** minden kérés első generált tokenje időzített; az összesítő a splitszámot, az átfedett párokat és a CPU-oldal üresjárati költségét is megadja.
 
 (c) **Ellenőrzés helyben:** `test-expert-cache` (két kérés közti zsugorítás és növelés, utána 16 tokenes és egytokenes ubatch-ek; dinamikus K/V; a növekményes elosztás), `test-moe-trace`, `test-moe-stats`, `test-load-once`, `test-park-state` zöld CPU-n és Vulkanon; llama-serveres próba park/unparkkal és hosszú prompttal. A laphiba helyben nem jön elő (Vulkan, CPU), az ok a kódból és a naplóból következik, a NAS-on igazolandó.
+
+153. **Expert-cache a második NAS-mérés után: a CPU-oldal kihagyása, a token idejének bontása, a prefill a bankokból (a 151–152 kiegészítése).**
+
+(a) **Mérés (NAS, `7bb0882`):** stabil, a generálás +10–14% (coder hosszú 26,5 → 29,5–30,1, gpt-oss hosszú 38,0 → 41–42,5 tok/s), a prefill lassabb (coder 305 → 292, gpt-oss 679 → 595 tok/s); a fix halmaz és az alkalmazkodó egyformán jó, a külön másolási stream nem számít. gpt-oss: 74 split tokenenként (régi: kb. 20), a token 23–24 ms-ából kb. 14–15 ms a párokon kívül.
+
+(b) **Változás:** patch 003 a fork commitjából (fork DECISIONS 74).
+- **CPU-oldal:** ha egy MoE-réteg ubatch-ében minden választás cache-elt, a CPU-gráf nem fut (a visszaolvasott azonosítókból dönt az ütemező visszahívása), a GPU nulla CPU-eredményt kap aszinkron. A döntéshez egy visszaolvasás kell (a router a GPU-n dönt). A számlálás átkerült a GPU-ra, a CPU-oldalon nincs számláló-op. A teljesen cache-elt réteg tisztán a GPU-n fut, split-határ nélkül. `LLAMA_EXPERT_CACHE_CPU_THREADS` a CPU-oldal szálszáma (A/B).
+- **Bontás:** a kérés összesítője egy tokent splitenként mérve felbont (MoE-párok, a párokon kívüli GPU-splitek darabszámmal és darabonkénti átlaggal, bemenetmásolások, CPU-splitek, maradék), és megadja egy átfedett token teljes idejét; `LLAMA_EXPERT_CACHE_OVERLAP=0` MoE-rétegenként egy splittel kevesebbet ad, átfedés nélkül.
+- **Prefill:** ha a számlálók szerint várt találat legalább 80% (`LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT`), a nagy batch is a vegyes úton megy: a cache-elt expertek a bankokból, a többi a CPU-n; alatta és `LLAMA_EXPERT_CACHE_PREFILL=0`-val a régi út.
+- A GPU-oldal a nem cache-elt választásokra továbbra is számol (maszkolva): a CUDA/HIP `mul_mat_id` nem ismeri a kihagyást, öt kernelút módosítása helyben nem ellenőrizhető.
+
+(c) **Ellenőrzés helyben:** `test-expert-cache` (kihagyás, teljes cache tisztán GPU-n, a prompt nagy batch-e a vegyes úton, a GPU-s számlálás pontos összege, a bontás, a logitok), `test-moe-trace`, `test-moe-stats`, `test-load-once`, `test-park-state` zöld CPU-n és Vulkanon; llama-serveres próba (granite).
