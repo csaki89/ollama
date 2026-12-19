@@ -256,29 +256,32 @@ RUN --mount=type=cache,target=/root/.ccache \
     cp tools/dualbuf/rocprofv3.sh tools/dualbuf/llama-bench.sh "$T/"; chmod +x "$T/rocprofv3.sh" "$T/llama-bench.sh"; \
     ccache -s || true; \
     rm -rf "$B"
-# dual-buffer fork: rocprofv3 (the rocprofiler-sdk packages of this ROCm) under lib/ollama/rocprof in the ROCm layout (bin, lib,
-# libexec, share), with the libraries it needs that rocm_v10 does not have; run it with dualbuf-test/rocprofv3.sh
+# dual-buffer fork: rocprofv3 (rocprofiler-sdk of this ROCm, found by its files: the ROCm 10 image is not a set of dpkg packages)
+# under lib/ollama/rocprof in the ROCm layout (bin, lib, libexec, share, the python modules), with the libraries it needs that
+# rocm_v10 does not have; run it with dualbuf-test/rocprofv3.sh
 RUN set -e; \
     P=$PWD/dist/lib/ollama/rocprof; D=$PWD/dist/lib/ollama/rocm_v10; mkdir -p "$P/lib"; \
-    pkgs=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'rocprofiler-sdk*' 2>/dev/null | awk '$1 == "installed" && $2 !~ /-dev$/ { print $2 }'); \
-    test -n "$pkgs"; echo "rocprofiler-sdk packages: $pkgs"; \
-    for f in $(dpkg -L $pkgs); do \
-        [ -f "$f" ] || continue; \
-        case "$f" in /opt/rocm*/*) r=${f#/opt/rocm*/} ;; *) continue ;; esac; \
-        case "$r" in include/*|share/doc/*|lib/cmake/*|share/*/samples/*|share/*/tests/*|*/tests/*) continue ;; esac; \
+    R=$(find -L /opt -path '*/bin/rocprofv3' -type f 2>/dev/null | head -1); \
+    if [ -z "$R" ]; then echo "no rocprofv3 under /opt"; ls /opt; ls /opt/rocm/bin | head -100; exit 1; fi; \
+    ROOT=$(dirname "$(dirname "$R")"); echo "rocprofv3: $R (root $ROOT)"; \
+    cd "$ROOT"; \
+    for f in $(find -L . -type f \( -path './bin/rocprofv3*' -o -path './bin/rocprofiler-sdk*' -o -path '*rocprofiler-sdk*' -o -path '*rocprofv3*' -o -path '*rocpd*' -o -path '*rocprofiler-register*' \) 2>/dev/null); do \
+        r=${f#./}; \
+        case "$r" in include/*|share/doc/*|*/cmake/*|*/samples/*|*/tests/*|*/test/*|*.a) continue ;; esac; \
         mkdir -p "$P/$(dirname "$r")"; cp -L "$f" "$P/$r"; \
     done; \
+    cd - >/dev/null; \
     test -f "$P/bin/rocprofv3"; \
     for e in $(find "$P" -type f); do \
         head -c 4 "$e" | grep -q ELF || continue; \
-        for dep in $(LD_LIBRARY_PATH="$P/lib:$D" ldd "$e" 2>/dev/null | awk '/=> \// { print $3 }'); do \
+        for dep in $(LD_LIBRARY_PATH="$P/lib:$D:$ROOT/lib" ldd "$e" 2>/dev/null | awk '/=> \// { print $3 }'); do \
             b=$(basename "$dep"); \
             case "$b" in libc.so*|libm.so*|libstdc++*|libgcc_s*|ld-linux*|libpthread*|libdl.so*|librt.so*) continue ;; esac; \
             case "$dep" in "$P"/*|"$D"/*) continue ;; esac; \
             [ -e "$P/lib/$b" ] || [ -e "$D/$b" ] || { cp -L "$dep" "$P/lib/$b"; echo "rocprof: added $b"; }; \
         done; \
     done; \
-    du -sh "$P"
+    find "$P" -maxdepth 2 | head -40; du -sh "$P"
 # the fixed libhsa-runtime64 (rocr-10-fix) in place of the shipped one; its libraries that are not there yet next to it
 COPY --from=rocr-10-fix /opt/rocr-fix /opt/rocr-fix
 RUN set -e; \
