@@ -25,7 +25,7 @@ to the b12177 pin (14 commits later; none of them touches the patched files exce
 which applies without conflict). The diff is the source diff unchanged. Must be applied after 001
 (it touches src/llama-model-loader.cpp as well).
 
-multimodel (csaki89/llama.cpp dual-buffer 9907591af, the multimodel branch merged into it): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65); the times of a cold load are logged (per buffer: allocation, file read, repack, upload wait; fit, model, context, warmup; the server load; DECISIONS 67); the MoE expert usage is logged with LLAMA_MOE_STATS=1 (the router's choice per layer and expert, prompt and generation apart, a summary at the end of a request; DECISIONS 68; a cold load reads every weight from the file once and makes its other instances from memory (the repack and the copies on worker threads, the uploads from the host instance), the host buffers are allocated in the background during the data, LLAMA_LOAD_ONCE=0 restores the old load; DECISIONS 69); the MoE expert trace with LLAMA_MOE_TRACE=<file> (measuring only: the router's raw counts per request and phase and the expert placement after the load, park/unpark/move and any change, as JSON lines; DECISIONS 70; the generation also in windows of LLAMA_MOE_TRACE_WINDOW tokens, default 32, the last one cut short; DECISIONS 71); the expert cache for MoE models (on unless LLAMA_EXPERT_CACHE=0: the experts in host memory, the most used ones in per-layer device banks sized by the zone budget in place of the flex band; in generation the cached experts on the device and the others on the CPU at the same time, by a scheduler overlap; decaying counters per window of generated tokens with limited async swaps, the statistics saved per model in LLAMA_EXPERT_CACHE_DIR; released by the park; DECISIONS 72; its fixes: the device side one expert per row, a free slot after the banks, incremental resizes with hysteresis (LLAMA_EXPERT_CACHE_STEP_MIB) and the real memory booked, one wait per layer on the mixed path, every request timed; DECISIONS 73; the CPU side of a mixed layer skipped when every selection is cached, the counts on the device, a fully cached layer on the device only, the time of a token split by split, the prompt's large batches on the mixed path from the banks above an expected hit share; DECISIONS 74)
+multimodel (csaki89/llama.cpp dual-buffer 012e96cba, the multimodel branch merged into it): the compute power state of an AMD GPU for the Vulkan backend through an empty KFD compute queue, from the first backend until the model is unloaded; llama_move_device and POST /move (the GPU part to another GPU of the process, K/V kept); GGML_BACKEND_PATH as a list of backends; the render nodes of GGML_HIP_HIDE_RENDER_NODES hidden while the HIP backend loads; park copies for duplicated weights too (a tied output), so a parked model leaves no weight on the device and moves between GPUs; the Vulkan KFD compute queue on the VM the ROCm runtime of the same process acquired (EBUSY); the unpark brings back the park groups and the K/V first, then the flex layers by the zone rule within the measured budget (no overfilled device, the VMM K/V maps with room); the VMM path of HIP chosen at runtime from the HIP version (rocm7: before 7.14, unchanged; rocm10: 7.14 and later, one reservation per arena, the base aligned by hand), the runtime VMM support, granularities and path logged at startup, a ROCr that would hang in hipMemSetAccess on an amdgpu DRM before 3.64 (ROCm/rocm-systems#9820) refused with a WARN, and every missing growable K/V buffer a WARN with its reason; after each unpark (and once before the first park) a placement check (every weight and K/V of the device in device memory per the runtime, no host offload source left, the graph built after the change, a device round trip) and a synchronous split profile of the first single-token graphs (LLAMA_PARK_PROFILE), a graph from before a placement change is not reused, and the put-back of the flex layers measures the free device memory before each step and takes back what went below the margin; a state check logs the runtime state after the load and after each unpark, idle and over a generation window (LLAMA_PARK_WATCH graphs: ms per graph, CUDA graph and pool activity, amdgpu power profile and clock levels, KFD queues and evictions, CPU time), with the differences against the load; a GPU self-check (work still queued on the backend streams, and an oversubscribed KFD runlist: the compute queues of all processes on the GPU above its hardware queue slots, num_cp_queues of the KFD topology) with a WARN naming the cause in every state check and after each park; an unpark and a move are all or nothing (the room on the target checked first: the weights put back at once, the K/V, the compute buffers and the margin; a failure on the way rolls back, the model stays where it was with its K/V; llama_move_device_error gives the reason, also in the /move and /unpark answers), the K/V of a park, unpark or move is allocated for every layer before the first copy and a growable (VMM) buffer the device offers but cannot give fails it (no copy fallback there), and a zones_state (loaded) line after the load gives the device memory of the model; every layer of a dynamic K/V grows in place, on the device (a whole flex layer in a VMM arena of its own, freed with it when it goes off) or in host memory (a reservation for the max size in pageable memory), flex_move goes through relayout (only its layer, all or nothing), and a layer that cannot grow in place gets a WARN with where its K/V is and why; a park puts the K/V of its layers into one host area of exactly the used cells (fresh pages from the OS, prefaulted by a few threads alongside the copy), the unpark restores the size; the relayout alloc time by step with the VMM call times (ggml_backend_vmm_times); the relayout log shows the copies (how many, sizes, speed) with the kernel memory counters, host reservations without MADV_HUGEPAGE by default (GGML_CPU_RESERVE_HUGEPAGE=1), a host reservation growth zeroes only the rows it held before; after a park and an unpark the log shows what the runner holds on its GPU (its device memory by the driver and its KFD entry by the pasid, our buffers, pool, graph instances, BLAS, streams, the first compute); the projector parks in place with the model (its weights to host memory and back, its device buffers and GPU backend freed while parked, no reload), an off-device weight is a placement problem only in a GPU buffer; a hybrid model's recurrent state parks with the K/V, the GPU backends release their graph instances, pools and BLAS handles at the park, the graph instances are limited (GGML_CUDA_GRAPH_MAX_INSTANCES), the hold log breaks the buffers down; every device buffer of the runner parks, whatever it is for (a general park of any memory buffer), with all contexts of the model (an MTP draft context parks with its target, all or nothing), and after the park a leftover check lists every buffer still on the device (owner, role, size); parked, the scheduler plans on the host only; the park line gives the K/V and the recurrent state their own times; the graph instance limit is on by default again (256), its eviction waits for the whole device (DECISIONS 65); the times of a cold load are logged (per buffer: allocation, file read, repack, upload wait; fit, model, context, warmup; the server load; DECISIONS 67); the MoE expert usage is logged with LLAMA_MOE_STATS=1 (the router's choice per layer and expert, prompt and generation apart, a summary at the end of a request; DECISIONS 68; a cold load reads every weight from the file once and makes its other instances from memory (the repack and the copies on worker threads, the uploads from the host instance), the host buffers are allocated in the background during the data, LLAMA_LOAD_ONCE=0 restores the old load; DECISIONS 69); the MoE expert trace with LLAMA_MOE_TRACE=<file> (measuring only: the router's raw counts per request and phase and the expert placement after the load, park/unpark/move and any change, as JSON lines; DECISIONS 70; the generation also in windows of LLAMA_MOE_TRACE_WINDOW tokens, default 32, the last one cut short; DECISIONS 71); the expert cache for MoE models (on unless LLAMA_EXPERT_CACHE=0: the experts in host memory, the most used ones in per-layer device banks sized by the zone budget in place of the flex band; in generation the cached experts on the device and the others on the CPU at the same time, by a scheduler overlap; decaying counters per window of generated tokens with limited async swaps, the statistics saved per model in LLAMA_EXPERT_CACHE_DIR; released by the park; DECISIONS 72; its fixes: the device side one expert per row, a free slot after the banks, incremental resizes with hysteresis (LLAMA_EXPERT_CACHE_STEP_MIB) and the real memory booked, one wait per layer on the mixed path, every request timed; DECISIONS 73; the CPU side of a mixed layer skipped when every selection is cached, the counts on the device, a fully cached layer on the device only, the time of a token split by split, the prompt's large batches on the mixed path from the banks above an expected hit share; DECISIONS 74; generation on a stream path: the device runs the token in its queue, a helper thread computes the CPU side of the mixed layers and the device waits for it in host memory (GGML_OP_HOST_SEND/RECV, no split or sync per layer, LLAMA_EXPERT_CACHE_EXEC=split for the scheduler splits); the prompt's old path reads the cached experts from the banks (mul_mat_id with -1 on CUDA/HIP, no device copies, LLAMA_EXPERT_CACHE_PROMPT_BANKS); a small compute buffer in generation, its room to the cache (LLAMA_EXPERT_CACHE_GEN_BUFFER); the token split by split and its op counts without the cache too; the mixed prompt path off by default; DECISIONS 75)
 
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 51f226e96..97748754c 100644
@@ -415,7 +415,7 @@ index 81cce2e2a..d13b8d840 100644
  
  #ifdef  __cplusplus
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index afb86338a..343cd2561 100644
+index afb86338a..8172c9b9f 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
 @@ -37,6 +37,11 @@ extern "C" {
@@ -449,7 +449,16 @@ index afb86338a..343cd2561 100644
      // tensor copy between different backends
      GGML_API void ggml_backend_tensor_copy  (const struct ggml_tensor * src, struct ggml_tensor * dst);
      GGML_API void ggml_backend_tensor_copy_n(const struct ggml_tensor * const * srcs, struct ggml_tensor * const * dsts, size_t n_tensors);
-@@ -370,6 +387,48 @@ extern "C" {
+@@ -362,6 +379,8 @@ extern "C" {
+ 
+     // Get the number of splits of the last graph
+     GGML_API int                  ggml_backend_sched_get_n_splits(ggml_backend_sched_t sched);
++    // the ops (no views) of the last graph's splits on a backend (dual-buffer fork: the ops per token)
++    GGML_API int                  ggml_backend_sched_get_n_ops(ggml_backend_sched_t sched, ggml_backend_t backend);
+     GGML_API int                  ggml_backend_sched_get_n_copies(ggml_backend_sched_t sched);
+ 
+     GGML_API ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched_t sched, ggml_backend_t backend);
+@@ -370,6 +389,49 @@ extern "C" {
      GGML_API void                 ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node, ggml_backend_t backend);
      GGML_API ggml_backend_t       ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node);
  
@@ -466,7 +475,8 @@ index afb86338a..343cd2561 100644
 +
 +    // Overlap: a split of the CPU backend followed by a split of another backend that reads nothing the CPU split makes runs
 +    // at the same time as it: its inputs are copied first, the other split is queued (async), then the CPU computes. Off by
-+    // default. `timed`: the pairs run one after the other instead, each timed synchronously (see get_overlap_times).
++    // default. `timed`: the pairs run one after the other instead, each timed synchronously (see get_overlap_times); every
++    // other split is timed too (get_breakdown), also with the overlap off.
 +    GGML_API void                 ggml_backend_sched_set_overlap(ggml_backend_sched_t sched, bool enable, bool timed);
 +    // the node starts a new split (in the same backend too); kept until the next reset, like the tensor backends
 +    GGML_API void                 ggml_backend_sched_split_before(ggml_backend_sched_t sched, struct ggml_tensor * node);
@@ -498,7 +508,7 @@ index afb86338a..343cd2561 100644
      // Split graph without allocating it
      GGML_API void                 ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
  
-@@ -472,6 +531,11 @@ extern "C" {
+@@ -472,6 +534,11 @@ extern "C" {
      // CPU buffer types are always available
      GGML_API ggml_backend_buffer_t      ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size);
      GGML_API ggml_backend_buffer_type_t ggml_backend_cpu_buffer_type(void);
@@ -510,6 +520,63 @@ index afb86338a..343cd2561 100644
  
  #ifdef  __cplusplus
  }
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 5a5ba966b..8ba130998 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -606,6 +606,9 @@ extern "C" {
+ 
+         GGML_OP_GLU,
+ 
++        GGML_OP_HOST_SEND, // dual-buffer fork: the host exchange (ggml_host_send, ggml_host_recv)
++        GGML_OP_HOST_RECV,
++
+         GGML_OP_COUNT,
+     };
+ 
+@@ -1525,6 +1528,42 @@ extern "C" {
+             struct ggml_tensor  * b,
+             struct ggml_tensor  * ids);
+ 
++    // a MUL_MAT_ID whose ids may hold -1: the backends that take a -1 into account only when told (CUDA/HIP) read this mark,
++    // the others skip a -1 anyway (dual-buffer fork, the expert cache's prompt path)
++    GGML_API void ggml_mul_mat_id_set_skips(struct ggml_tensor * a);
++    GGML_API bool ggml_mul_mat_id_get_skips(const struct ggml_tensor * a);
++
++    // host exchange (dual-buffer fork, the expert cache's CPU helper): a device writes tensors into host memory it addresses
++    // with the same pointer (pinned, fine-grained) and raises a flag; a host thread computes with them and raises another
++    // flag; the device waits for that one in its own queue, with no host synchronization and no split
++    struct ggml_host_xchg {
++        void           * base;   // the exchange area (host memory, the device uses the same pointer)
++        const uint32_t * epoch;  // the number of the current graph, set by the host before it starts (host memory too)
++        int32_t          off[3]; // send: where each source goes in base; recv: off[0] is the result
++        int32_t          flag;   // send: the ready flag (2*epoch + 1 with work, 2*epoch without); recv: the done flag (= epoch)
++        int32_t          err;    // recv: set to 1 when the wait timed out (the result is zero then)
++    };
++
++    // a, b, c (c may be NULL): contiguous, copied whole to base + off[i]; work: an F32 scalar, the flag says work if > 0.5
++    // (NULL: always work); the result is I32 [1]: 1 with work, 0 without (what host_recv reads on the device)
++    GGML_API struct ggml_tensor * ggml_host_send(
++            struct ggml_context         * ctx,
++            struct ggml_tensor          * a,
++            struct ggml_tensor          * b,
++            struct ggml_tensor          * c,
++            struct ggml_tensor          * work,
++            const struct ggml_host_xchg * x);
++
++    // the result F32 [ne0, ne1]: read from base + off[0] once the done flag equals the epoch, or zeros when sent says no work
++    // (no wait); after: any tensor that must be computed before (the device's own part, queued ahead of the wait), or NULL
++    GGML_API struct ggml_tensor * ggml_host_recv(
++            struct ggml_context         * ctx,
++            struct ggml_tensor          * sent,
++            struct ggml_tensor          * after,
++            int64_t                       ne0,
++            int64_t                       ne1,
++            const struct ggml_host_xchg * x);
++
+     // A: m columns, n rows,
+     // B: p columns, n rows,
+     // result is m columns, p rows
 diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
 index b0c067b49..ffaff6e1a 100644
 --- a/ggml/src/ggml-alloc.c
@@ -612,7 +679,7 @@ index 4e9681c9f..03dc485bb 100644
      }
  }
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 3520b4349..e479c9df3 100644
+index 3520b4349..ee55f4793 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -20,7 +20,10 @@
@@ -902,7 +969,7 @@ index 3520b4349..e479c9df3 100644
          ggml_backend_synchronize(input_backend);
          if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
              ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
-@@ -2122,17 +2275,212 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2122,17 +2275,213 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
      }
  }
  
@@ -1013,7 +1080,8 @@ index 3520b4349..e479c9df3 100644
 +    if (sched->overlap_times) {
 +        sched->overlap_times->clear();
 +    }
-+    const bool timed = overlap && sched->overlap_timed;
++    // timed: also without the overlap (a graph with no pairs, the old placement)
++    const bool timed = sched->overlap_timed && !sched->callback_eval && !profile;
 +    memset(&sched->breakdown, 0, sizeof(sched->breakdown));
  
      for (int split_id = 0; split_id < sched->n_splits; split_id++) {
@@ -1115,7 +1183,7 @@ index 3520b4349..e479c9df3 100644
          // ensure the previous split's async work has completed before we start
          // this split, the allocator may have reused buffer regions across splits
          if (split->n_inputs == 0 && prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
-@@ -2145,22 +2493,78 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2145,22 +2494,78 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
          // copy the input tensors to the split backend
          // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
@@ -1145,10 +1213,10 @@ index 3520b4349..e479c9df3 100644
 +                }
              }
 +            ggml_backend_sched_copy_inputs(sched, split);
-+        }
+         }
 +        if (timed) {
 +            ggml_backend_synchronize(split_backend);
-         }
++        }
 +        const int64_t tb1 = timed ? ggml_time_us() : 0;
 +        const bool skip = overlap && cpu_split && sched->callback_skip && !sched->callback_eval &&
 +            sched->callback_skip(&split->graph, sched->callback_skip_user_data);
@@ -1201,7 +1269,7 @@ index 3520b4349..e479c9df3 100644
          } else {
              // similar to ggml_backend_compare_graph_backend
              for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
-@@ -2203,6 +2607,52 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2203,6 +2608,52 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          prev_backend_id = split_backend_id;
      }
  
@@ -1254,7 +1322,7 @@ index 3520b4349..e479c9df3 100644
      return GGML_STATUS_SUCCESS;
  }
  
-@@ -2232,6 +2682,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2232,6 +2683,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
      sched->n_backends = n_backends;
      sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
  
@@ -1269,7 +1337,7 @@ index 3520b4349..e479c9df3 100644
      // initialize hash table
      // FIXME: needs to be size*2 to account for leafs (do it in graph_split instead)
      sched->hash_set    = ggml_hash_set_new(graph_size);
-@@ -2289,6 +2747,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2289,6 +2748,9 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
      }
      ggml_gallocr_free(sched->galloc);
      ggml_free(sched->ctx);
@@ -1279,7 +1347,7 @@ index 3520b4349..e479c9df3 100644
      ggml_hash_set_free(&sched->hash_set);
      for (int i = 0; i < sched->splits_capacity; i++) {
          free(sched->splits[i].inputs);
-@@ -2314,6 +2775,9 @@ void ggml_backend_sched_reset(ggml_backend_sched_t sched) {
+@@ -2314,6 +2776,9 @@ void ggml_backend_sched_reset(ggml_backend_sched_t sched) {
          ggml_hash_set_reset(&sched->hash_set);
          memset(sched->hv_tensor_backend_ids, -1, sched->hash_set.size * sizeof(sched->hv_tensor_backend_ids[0]));
          memset(sched->hv_tensor_copies,       0, sched->hash_set.size * sched->n_backends * sched->n_copies * sizeof(struct ggml_tensor *));
@@ -1289,7 +1357,37 @@ index 3520b4349..e479c9df3 100644
          sched->is_reset = true;
      }
      sched->is_alloc = false;
-@@ -2445,7 +2909,10 @@ ggml_backend_t ggml_backend_sched_get_backend(ggml_backend_sched_t sched, int i)
+@@ -2426,6 +2891,29 @@ int ggml_backend_sched_get_n_splits(ggml_backend_sched_t sched) {
+     return sched->n_splits;
+ }
+ 
++int ggml_backend_sched_get_n_ops(ggml_backend_sched_t sched, ggml_backend_t backend) {
++    GGML_ASSERT(sched);
++    const int b = ggml_backend_sched_backend_id(sched, backend);
++    if (b < 0) {
++        return 0;
++    }
++    int n = 0;
++    for (int i = 0; i < sched->n_splits; i++) {
++        const struct ggml_backend_sched_split * split = &sched->splits[i];
++        if (split->backend_id != b) {
++            continue;
++        }
++        for (int j = 0; j < split->graph.n_nodes; j++) {
++            const struct ggml_tensor * t = split->graph.nodes[j];
++            if (!ggml_is_empty(t) && t->op != GGML_OP_NONE && t->op != GGML_OP_VIEW && t->op != GGML_OP_RESHAPE &&
++                    t->op != GGML_OP_PERMUTE && t->op != GGML_OP_TRANSPOSE) {
++                n++;
++            }
++        }
++    }
++    return n;
++}
++
+ int ggml_backend_sched_get_n_copies(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
+     return sched->n_copies;
+@@ -2445,7 +2933,10 @@ ggml_backend_t ggml_backend_sched_get_backend(ggml_backend_sched_t sched, int i)
  ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched_t sched, ggml_backend_t backend) {
      GGML_ASSERT(sched);
      int backend_index = ggml_backend_sched_backend_id(sched, backend);
@@ -1301,7 +1399,7 @@ index 3520b4349..e479c9df3 100644
  
      return sched->bufts[backend_index];
  }
-@@ -2453,7 +2920,10 @@ ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched
+@@ -2453,7 +2944,10 @@ ggml_backend_buffer_type_t ggml_backend_sched_get_buffer_type(ggml_backend_sched
  size_t ggml_backend_sched_get_buffer_size(ggml_backend_sched_t sched, ggml_backend_t backend) {
      GGML_ASSERT(sched);
      int backend_index = ggml_backend_sched_backend_id(sched, backend);
@@ -1313,7 +1411,7 @@ index 3520b4349..e479c9df3 100644
  
      return ggml_gallocr_get_buffer_size(sched->galloc, backend_index);
  }
-@@ -2467,6 +2937,68 @@ void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct gg
+@@ -2467,6 +2961,68 @@ void ggml_backend_sched_set_tensor_backend(ggml_backend_sched_t sched, struct gg
      sched->is_reset = false;
  }
  
@@ -1343,7 +1441,7 @@ index 3520b4349..e479c9df3 100644
 +void ggml_backend_sched_set_overlap(ggml_backend_sched_t sched, bool enable, bool timed) {
 +    GGML_ASSERT(sched);
 +    sched->overlap       = enable;
-+    sched->overlap_timed = enable && timed;
++    sched->overlap_timed = timed;
 +}
 +
 +void ggml_backend_sched_split_before(ggml_backend_sched_t sched, struct ggml_tensor * node) {
@@ -1382,7 +1480,7 @@ index 3520b4349..e479c9df3 100644
  ggml_backend_t ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched, struct ggml_tensor * node) {
      GGML_ASSERT(sched);
      int backend_index = tensor_backend_id(node);
-@@ -2891,6 +3423,84 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
+@@ -2891,6 +3447,84 @@ static ggml_backend_buffer_type_t ggml_backend_cpu_buffer_from_ptr_type(void) {
      return &ggml_backend_cpu_buffer_type;
  }
  
@@ -1467,6 +1565,143 @@ index 3520b4349..e479c9df3 100644
  ggml_backend_buffer_t ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size) {
      GGML_ASSERT((uintptr_t)ptr % TENSOR_ALIGNMENT == 0 && "buffer pointer must be aligned");
      return ggml_backend_buffer_init(ggml_backend_cpu_buffer_from_ptr_type(), ggml_backend_cpu_buffer_from_ptr_i, ptr, size);
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index c2826fccc..2fbf21c76 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -2183,6 +2183,14 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+             {
+                 // nop
+             } break;
++        case GGML_OP_HOST_SEND:
++            {
++                ggml_compute_forward_host_send(params, tensor);
++            } break;
++        case GGML_OP_HOST_RECV:
++            {
++                ggml_compute_forward_host_recv(params, tensor);
++            } break;
+         case GGML_OP_COUNT:
+             {
+                 GGML_ABORT("fatal error");
+@@ -2513,6 +2521,8 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+                 n_tasks = n_threads;
+             } break;
+         case GGML_OP_NONE:
++        case GGML_OP_HOST_SEND:
++        case GGML_OP_HOST_RECV:
+             {
+                 n_tasks = 1;
+             } break;
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index 55f625557..5948b2c25 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -9,8 +9,11 @@
+ #include "vec.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cfloat>
++#include <chrono>
+ #include <cmath>
++#include <thread>
+ 
+ // ggml_compute_forward_dup
+ 
+@@ -12530,3 +12533,61 @@ void ggml_compute_forward_lightning_indexer(
+         }
+     }
+ }
++
++// ggml_compute_forward_host_send, ggml_compute_forward_host_recv (dual-buffer fork): the host exchange with the CPU as the
++// device (the test aid of the expert cache); the flags are written after the data with a release fence and read with an
++// acquire one, as on a device
++
++void ggml_compute_forward_host_send(const ggml_compute_params * params, ggml_tensor * dst) {
++    if (params->ith != 0) {
++        return;
++    }
++    ggml_host_xchg x;
++    memcpy(&x, dst->op_params, sizeof(x));
++    for (int i = 0; i < 3; ++i) {
++        const ggml_tensor * s = dst->src[i];
++        if (s) {
++            memcpy((char *) x.base + x.off[i], s->data, ggml_nbytes(s));
++        }
++    }
++    const ggml_tensor * w = dst->src[3];
++    const int32_t work = w ? *(const float *) w->data > 0.5f : 1;
++    *(int32_t *) dst->data = work;
++    const uint32_t ep = *(const volatile uint32_t *) x.epoch;
++    std::atomic_thread_fence(std::memory_order_release);
++    *(volatile uint32_t *) ((char *) x.base + x.flag) = 2*ep + (uint32_t) work;
++}
++
++void ggml_compute_forward_host_recv(const ggml_compute_params * params, ggml_tensor * dst) {
++    if (params->ith != 0) {
++        return;
++    }
++    ggml_host_xchg x;
++    memcpy(&x, dst->op_params, sizeof(x));
++    const int32_t work = *(const int32_t *) dst->src[0]->data;
++    bool ok = false;
++    if (work) {
++        const uint32_t ep = *(const volatile uint32_t *) x.epoch;
++        const volatile uint32_t * f = (const volatile uint32_t *) ((const char *) x.base + x.flag);
++        const auto t0 = std::chrono::steady_clock::now();
++        for (uint64_t n = 0; ; ++n) {
++            if (*f == ep) {
++                ok = true;
++                break;
++            }
++            if ((n & 1023) == 1023) {
++                std::this_thread::yield();
++                if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(30)) {
++                    *(volatile uint32_t *) ((char *) x.base + x.err) = 1;
++                    break;
++                }
++            }
++        }
++        std::atomic_thread_fence(std::memory_order_acquire);
++    }
++    if (ok) {
++        memcpy(dst->data, (const char *) x.base + x.off[0], ggml_nbytes(dst));
++    } else {
++        memset(dst->data, 0, ggml_nbytes(dst));
++    }
++}
+diff --git a/ggml/src/ggml-cpu/ops.h b/ggml/src/ggml-cpu/ops.h
+index 00a2ea7dc..4ba9f47f2 100644
+--- a/ggml/src/ggml-cpu/ops.h
++++ b/ggml/src/ggml-cpu/ops.h
+@@ -97,6 +97,8 @@ void ggml_compute_forward_win_part(const struct ggml_compute_params * params, st
+ void ggml_compute_forward_win_unpart(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_unary(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_glu(const struct ggml_compute_params * params, struct ggml_tensor * dst);
++void ggml_compute_forward_host_send(const struct ggml_compute_params * params, struct ggml_tensor * dst);
++void ggml_compute_forward_host_recv(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_get_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_add_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_rwkv_wkv6(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+diff --git a/ggml/src/ggml-cuda/add-id.cu b/ggml/src/ggml-cuda/add-id.cu
+index 8d9cf692b..c3e35d461 100644
+--- a/ggml/src/ggml-cuda/add-id.cu
++++ b/ggml/src/ggml-cuda/add-id.cu
+@@ -18,6 +18,13 @@ static __global__ void add_id_kernel(
+ 
+     float * dst_row = (float *)((char *)dst + i1*nb1 + i2*nb2);
+     const float * src0_row = (const float *)((const char *)src0 +  i1*nb01 + i2*nb02);
++    // an id of -1 adds nothing (ggml_add_id)
++    if (i11 < 0) {
++        for (int64_t i0 = threadIdx.x; i0 < ne0; i0 += blockDim.x) {
++            dst_row[i0] = src0_row[i0];
++        }
++        return;
++    }
+     const float * src1_row = (const float *)((const char *)src1 + i11*nb11);
+ 
+     for (int64_t i0 = threadIdx.x; i0 < ne0; i0 += blockDim.x) {
 diff --git a/ggml/src/ggml-cuda/argsort.cu b/ggml/src/ggml-cuda/argsort.cu
 index 101afeba2..fc3d8816f 100644
 --- a/ggml/src/ggml-cuda/argsort.cu
@@ -1503,7 +1738,7 @@ index 60c4747b9..dee4a8177 100644
      }
      // Wait for GPU writes before releasing the CPU mapping and descriptor buffers.
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index bc83ea375..319a92ba9 100644
+index bc83ea375..1d83fd0ec 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -1207,11 +1207,20 @@ const ggml_cuda_device_info & ggml_cuda_info();
@@ -1527,7 +1762,7 @@ index bc83ea375..319a92ba9 100644
  };
  
  template<typename T>
-@@ -1271,13 +1280,48 @@ struct ggml_tensor_extra_gpu {
+@@ -1271,19 +1280,55 @@ struct ggml_tensor_extra_gpu {
  #define USE_CUDA_GRAPH
  #endif
  
@@ -1577,7 +1812,14 @@ index bc83ea375..319a92ba9 100644
      // the ggml graph is captured as a series of CUDA graphs, so the GPU can run one chunk while the next is enqueued
      std::vector<cudaGraphExec_t> instances;
      size_t num_nodes = 0;
-@@ -1464,6 +1508,12 @@ struct ggml_backend_cuda_context {
+     std::vector<cudaGraphNode_t> nodes;
+     bool disable_due_to_gpu_arch = false;
+     bool warmup_complete = false;
++    int64_t n_ops = 0; // dual-buffer fork: the ops captured (a launch of its instances runs them)
+     uint64_t uid = 0;
+     int64_t last_used_time = 0;
+     struct node_properties {
+@@ -1464,6 +1509,17 @@ struct ggml_backend_cuda_context {
  
      int curr_stream_no = 0;
  
@@ -1587,10 +1829,15 @@ index bc83ea375..319a92ba9 100644
 +        int64_t pool_malloc = 0, pool_malloc_bytes = 0, pool_flush = 0, pool_free = 0;
 +    } counters;
 +
++    // dual-buffer fork: cumulative op counts (ggml_backend_get_op_counts)
++    struct op_counts_t {
++        int64_t ops = 0, launches = 0, graph_launches = 0;
++    } op_counts;
++
  #ifdef USE_CUDA_GRAPH
      // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
      // when the computation is split across CPU/GPU (e.g., with --n-cpu-moe)
-@@ -1494,11 +1544,55 @@ struct ggml_backend_cuda_context {
+@@ -1494,11 +1550,55 @@ struct ggml_backend_cuda_context {
          auto it = cuda_graphs.find(first_node_ptr);
          if (it == cuda_graphs.end()) {
              it = cuda_graphs.emplace(first_node_ptr, std::make_unique<ggml_cuda_graph>()).first;
@@ -1646,7 +1893,7 @@ index bc83ea375..319a92ba9 100644
      // Check if any CUDA graph is enabled for this context (used by kernels that need to know
      // if graphs are in use without having access to the specific graph key)
      bool any_cuda_graph_enabled() const {
-@@ -1528,12 +1622,16 @@ struct ggml_backend_cuda_context {
+@@ -1528,12 +1628,16 @@ struct ggml_backend_cuda_context {
  
      ggml_cuda_stream_context concurrent_stream_context;
  
@@ -1664,7 +1911,7 @@ index bc83ea375..319a92ba9 100644
          }
          return streams[device][stream];
      }
-@@ -1545,9 +1643,12 @@ struct ggml_backend_cuda_context {
+@@ -1545,9 +1649,12 @@ struct ggml_backend_cuda_context {
      cublasHandle_t cublas_handle() {
          if (cublas_handles[device][curr_stream_no] == nullptr) {
              ggml_cuda_set_device(device);
@@ -1678,7 +1925,7 @@ index bc83ea375..319a92ba9 100644
  #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && (CUBLAS_VER_MAJOR > 11 || (CUBLAS_VER_MAJOR == 11 && CUBLAS_VER_MINOR >= 2))
              if (cublas_workspace_sizes[device] == 0) {
                  const int cc = ggml_cuda_info().devices[device].cc;
-@@ -1556,6 +1657,9 @@ struct ggml_backend_cuda_context {
+@@ -1556,6 +1663,9 @@ struct ggml_backend_cuda_context {
              CUDA_CHECK(cudaMalloc(&cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
              CUBLAS_CHECK(cublasSetWorkspace(cublas_handles[device][curr_stream_no], cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device]));
  #endif
@@ -1734,10 +1981,18 @@ index 90a06b97b..b3ff00c65 100644
      } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32) {
          if (can_be_transposed) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9c467ce95..0aaa11c9d 100644
+index 9c467ce95..8249d0a7c 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -88,6 +88,7 @@
+@@ -72,6 +72,7 @@
+ #include "ggml-cuda/fill.cuh"
+ #include "ggml-cuda/lightning-indexer.cuh"
+ #include "ggml-cuda/top-k-mask.cuh"
++#include "ggml-cuda/hostx.cuh"
+ #include "ggml.h"
+ 
+ #include <algorithm>
+@@ -88,6 +89,7 @@
  #include <map>
  #include <memory>
  #include <mutex>
@@ -1745,7 +2000,7 @@ index 9c467ce95..0aaa11c9d 100644
  #include <cstdarg>
  #include <cstdio>
  #include <cstdlib>
-@@ -248,6 +249,11 @@ static int ggml_cuda_parse_id(const char * devName) {
+@@ -248,6 +250,11 @@ static int ggml_cuda_parse_id(const char * devName) {
  }
  #endif // defined(GGML_USE_HIP)
  
@@ -1757,7 +2012,7 @@ index 9c467ce95..0aaa11c9d 100644
  static ggml_cuda_device_info ggml_cuda_init() {
      ggml_cuda_device_info info = {};
  
-@@ -410,6 +416,13 @@ static ggml_cuda_device_info ggml_cuda_init() {
+@@ -410,6 +417,13 @@ static ggml_cuda_device_info ggml_cuda_init() {
          info.default_tensor_split[id] /= total_vram;
      }
  
@@ -1771,7 +2026,7 @@ index 9c467ce95..0aaa11c9d 100644
      // configure logging to stdout
      // CUBLAS_CHECK(cublasLoggerConfigure(1, 1, 0, nullptr));
  
-@@ -432,11 +445,185 @@ static ggml_cuda_device_info ggml_cuda_init() {
+@@ -432,11 +446,185 @@ static ggml_cuda_device_info ggml_cuda_init() {
      return info;
  }
  
@@ -1957,7 +2212,7 @@ index 9c467ce95..0aaa11c9d 100644
  // #define DEBUG_CUDA_MALLOC
  
  // buffer pool for cuda (legacy)
-@@ -532,6 +719,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -532,6 +720,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
          size_t look_ahead_size = (size_t) (1.05 * size);
          look_ahead_size = 256 * ((look_ahead_size + 255)/256);
          ggml_cuda_set_device(device);
@@ -1965,7 +2220,7 @@ index 9c467ce95..0aaa11c9d 100644
          cudaError_t err = ggml_cuda_device_malloc(&ptr, look_ahead_size, device);
          if (err == cudaErrorMemoryAllocation) {
              (void)cudaGetLastError();
-@@ -541,6 +729,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -541,6 +730,7 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
              CUDA_CHECK(cudaDeviceSynchronize());
              clear_pool();
              invalidate_cuda_graphs();
@@ -1973,7 +2228,7 @@ index 9c467ce95..0aaa11c9d 100644
              err = ggml_cuda_device_malloc(&ptr, look_ahead_size, device);
              if (err == cudaSuccess) {
                  GGML_LOG_DEBUG(GGML_CUDA_NAME " pool[%d]: retry succeeded\n", device);
-@@ -549,6 +738,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -549,6 +739,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
          CUDA_CHECK(err);
          *actual_size = look_ahead_size;
          pool_size += look_ahead_size;
@@ -1985,7 +2240,7 @@ index 9c467ce95..0aaa11c9d 100644
  #ifdef DEBUG_CUDA_MALLOC
          GGML_LOG_INFO("%s[%d]: %d buffers, max_size = %u MB, pool_size = %u MB, requested %u MB\n", __func__, device, nnz,
                             (uint32_t)(max_size / 1024 / 1024), (uint32_t)(pool_size / 1024 / 1024), (uint32_t)(size / 1024 / 1024));
-@@ -570,6 +764,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+@@ -570,6 +765,11 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
          CUDA_CHECK(cudaFree(ptr));
          pool_size -= size;
          invalidate_cuda_graphs();
@@ -1997,7 +2252,7 @@ index 9c467ce95..0aaa11c9d 100644
      }
  };
  
-@@ -616,6 +815,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+@@ -616,6 +816,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
          size_t avail = pool_size - pool_used;
  
          if (size > avail) {
@@ -2005,7 +2260,7 @@ index 9c467ce95..0aaa11c9d 100644
              // round up to the next multiple of the granularity
              size_t reserve_size = size - avail;
              reserve_size = granularity * ((reserve_size + granularity - 1) / granularity);
-@@ -692,6 +892,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+@@ -692,6 +893,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
  
              // add to the pool
              pool_size += reserve_size;
@@ -2015,7 +2270,7 @@ index 9c467ce95..0aaa11c9d 100644
  
              //printf("cuda pool[%d]: size increased to %llu MB (reserved %llu MB)\n",
              //       device, (unsigned long long) (pool_size/1024/1024),
-@@ -721,6 +924,10 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+@@ -721,6 +925,10 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
          // all deallocations must be in reverse order of the allocations
          GGML_ASSERT(ptr == (void *) ((char *)(pool_addr) + pool_used));
      }
@@ -2026,7 +2281,7 @@ index 9c467ce95..0aaa11c9d 100644
  };
  #endif // defined(GGML_USE_VMM)
  
-@@ -765,6 +972,105 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -765,6 +973,105 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
  }
  
  
@@ -2132,7 +2387,7 @@ index 9c467ce95..0aaa11c9d 100644
  // cuda buffer
  
  struct ggml_backend_cuda_buffer_context {
-@@ -777,13 +1083,22 @@ struct ggml_backend_cuda_buffer_context {
+@@ -777,13 +1084,22 @@ struct ggml_backend_cuda_buffer_context {
          name(GGML_CUDA_NAME + std::to_string(device)) {
      }
  
@@ -2156,7 +2411,7 @@ index 9c467ce95..0aaa11c9d 100644
      delete ctx;
  }
  
-@@ -811,7 +1126,7 @@ static enum ggml_status ggml_backend_cuda_buffer_init_tensor(ggml_backend_buffer
+@@ -811,7 +1127,7 @@ static enum ggml_status ggml_backend_cuda_buffer_init_tensor(ggml_backend_buffer
  
          if (padded_size > original_size) {
              ggml_cuda_set_device(ctx->device);
@@ -2165,7 +2420,7 @@ index 9c467ce95..0aaa11c9d 100644
              CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
          }
      }
-@@ -822,7 +1137,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
+@@ -822,7 +1138,7 @@ static void ggml_backend_cuda_buffer_memset_tensor(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -2174,7 +2429,7 @@ index 9c467ce95..0aaa11c9d 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -830,7 +1145,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
+@@ -830,7 +1146,7 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -2183,7 +2438,7 @@ index 9c467ce95..0aaa11c9d 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -838,7 +1153,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
+@@ -838,7 +1154,7 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -2192,7 +2447,7 @@ index 9c467ce95..0aaa11c9d 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -847,7 +1162,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -847,7 +1163,7 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -2201,7 +2456,7 @@ index 9c467ce95..0aaa11c9d 100644
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
-@@ -857,7 +1172,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -857,7 +1173,7 @@ static void ggml_backend_cuda_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -2210,7 +2465,7 @@ index 9c467ce95..0aaa11c9d 100644
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cudaStreamPerThread));
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
-@@ -871,7 +1186,7 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
+@@ -871,7 +1187,7 @@ static void ggml_backend_cuda_buffer_set_tensor_n(ggml_backend_buffer_t buffer,
          if (sizes[i] == 0) {
              continue;
          }
@@ -2219,7 +2474,7 @@ index 9c467ce95..0aaa11c9d 100644
              (char *) tensors[i]->data + offsets[i],
              data[i],
              sizes[i],
-@@ -896,7 +1211,7 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
+@@ -896,7 +1212,7 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer,
          if (sizes[i] == 0) {
              continue;
          }
@@ -2228,7 +2483,7 @@ index 9c467ce95..0aaa11c9d 100644
              data[i],
              (const char *) tensors[i]->data + offsets[i],
              sizes[i],
-@@ -916,12 +1231,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
+@@ -916,12 +1232,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, co
          const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
          const int dst_physical = ggml_cuda_get_physical_device(dst_ctx->device);
          if (src_physical == dst_physical) {
@@ -2243,7 +2498,7 @@ index 9c467ce95..0aaa11c9d 100644
  #endif
          }
          CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
-@@ -966,12 +1281,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
+@@ -966,12 +1282,12 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer,
          const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
          const int dst_physical = ggml_cuda_get_physical_device(dst_ctx_i->device);
          if (src_physical == dst_physical) {
@@ -2258,7 +2513,7 @@ index 9c467ce95..0aaa11c9d 100644
  #endif
          }
      }
-@@ -984,7 +1299,7 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
+@@ -984,7 +1300,7 @@ static void ggml_backend_cuda_buffer_clear(ggml_backend_buffer_t buffer, uint8_t
      ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *)buffer->context;
  
      ggml_cuda_set_device(ctx->device);
@@ -2267,22 +2522,21 @@ index 9c467ce95..0aaa11c9d 100644
      CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
  }
  
-@@ -1036,10 +1351,943 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
+@@ -1036,9 +1352,942 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
      }
  
      ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
 +    ctx->hold_size = size;
 +    ggml_cuda_hold_buffers[ggml_cuda_get_physical_device(buft_ctx->device)] += (int64_t) size;
- 
--    return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
++
 +    ggml_backend_buffer_t buffer = ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
 +    {
 +        std::lock_guard<std::mutex> lock(ggml_cuda_buf_reg_mtx);
 +        ggml_cuda_buf_reg[ggml_cuda_get_physical_device(buft_ctx->device)].insert(buffer);
 +    }
 +    return buffer;
- }
- 
++}
++
 +// growable device buffers (llama.cpp dynamic KV), the pattern tested on ROCm (ROADMAP.md, VMM test):
 +// one large reserved address range per device ("arena") for the whole KV, every K and V tensor has its own section in it,
 +// sized for the max context; physical memory is mapped into a section in chunks (aligned to max(recommended granularity, 2 MiB),
@@ -3053,7 +3307,8 @@ index 9c467ce95..0aaa11c9d 100644
 +static size_t ggml_backend_cuda_vmm_arena_alignment(void * arena) {
 +    return ((ggml_cuda_vmm_arena *) arena)->align;
 +}
-+
+ 
+-    return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
 +// the creator's reference; the address range is freed when the last buffer in it is freed as well
 +static void ggml_backend_cuda_vmm_arena_free(void * arena) {
 +    ggml_cuda_vmm_arena_unref((ggml_cuda_vmm_arena *) arena);
@@ -3206,13 +3461,12 @@ index 9c467ce95..0aaa11c9d 100644
 +    GGML_CUDA_VMM_LOG("%s: buffer %p: %zu -> %zu bytes (mapped %zu -> %zu of %zu)\n", __func__, (void *) ctx->base, size_old, size,
 +        mapped_old, ctx->mapped, ctx->section);
 +    return true;
-+}
+ }
 +#endif // defined(GGML_USE_VMM) || defined(GGML_USE_HIP)
-+
+ 
  static size_t ggml_backend_cuda_buffer_type_get_alignment(ggml_backend_buffer_type_t buft) {
      return 128;
- 
-@@ -1177,7 +2425,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+@@ -1177,7 +2426,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
              if ((tensors[i]->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
                  ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
                  ggml_cuda_set_device(cuda_ctx->device);
@@ -3221,7 +3475,7 @@ index 9c467ce95..0aaa11c9d 100644
              }
          }
          NCCL_CHECK(ncclGroupStart());
-@@ -1203,7 +2451,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+@@ -1203,7 +2452,7 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
          if (tensors[i]->flags & GGML_TENSOR_FLAG_COMPUTE) {
              to_bf16(tensors[i]->data, tmp[i].get(), ne, cuda_ctx->stream());
          } else {
@@ -3230,16 +3484,82 @@ index 9c467ce95..0aaa11c9d 100644
          }
          CUDA_CHECK(cudaGetLastError());
      }
-@@ -2418,7 +3666,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
-     ggml_cuda_pool_alloc<char>  dst_sorted(ctx.pool(), ne2 *n_expert_used* ne0*ts_dst_sorted);
+@@ -2327,6 +3576,11 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
+         return true;
+     }
+ 
++    // dual-buffer fork: ids that may hold -1 take MMQ, or the general path (which skips a -1 and waits)
++    if (ggml_mul_mat_id_get_skips(dst)) {
++        return !ggml_cuda_should_use_mmq(src0->type, cc, src1->ne[2], /*n_experts=*/src0->ne[2]);
++    }
++
+     if (dst->ne[2] <= MMVQ_MAX_BATCH_SIZE) {
+         if (ggml_is_quantized(src0->type)) {
+             if (dst->ne[2] <= get_mmvq_mmid_max_batch(src0->type, cc)) {
+@@ -2361,8 +3615,17 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
+ 
++    // dual-buffer fork: ids that may hold -1 (ggml_mul_mat_id_set_skips) take MMQ (it skips them, ggml_cuda_mul_mat_q), or
++    // the general path below; the vector kernels and MMF read the expert of every slot
++    const bool skips = ggml_mul_mat_id_get_skips(dst);
++    if (skips && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++            ggml_cuda_should_use_mmq(src0->type, cc, ne12, /*n_experts=*/ne02)) {
++        ggml_cuda_mul_mat_q(ctx, src0, src1, ids, dst);
++        return;
++    }
++
+     // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
+-    if (src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
++    if (!skips && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+         static_assert(MMVQ_MAX_BATCH_SIZE == MMVF_MAX_BATCH_SIZE);
+         if (ne2 <= MMVQ_MAX_BATCH_SIZE) {
+             if (ggml_is_quantized(src0->type)) {
+@@ -2415,17 +3678,28 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+     std::vector<int32_t> tokens_per_expert(ne02);
+ 
+     ggml_cuda_pool_alloc<char> src1_sorted(ctx.pool(), ne12*n_expert_used*ne10*ts_src1_sorted);
+-    ggml_cuda_pool_alloc<char>  dst_sorted(ctx.pool(), ne2 *n_expert_used* ne0*ts_dst_sorted);
++    ggml_cuda_pool_alloc<char>  dst_sorted(ctx.pool(), (ne2 *n_expert_used + 1)* ne0*ts_dst_sorted); // + the zero row (dual-buffer fork)
  
      std::vector<char> ids_host(ggml_nbytes(ids));
 -    CUDA_CHECK(cudaMemcpyAsync(ids_host.data(), ids->data, ggml_nbytes(ids), cudaMemcpyDeviceToHost, stream));
 +    CUDA_CHECK(ggml_cuda_memcpy_async(ids_host.data(), ids->data, ggml_nbytes(ids), cudaMemcpyDeviceToHost, stream));
      CUDA_CHECK(cudaStreamSynchronize(stream));
  
++    // dual-buffer fork: a slot with the id -1 gets the zero row after the sorted results (the last get_rows reads it)
++    int64_t n_skipped = 0;
++    for (int64_t i12 = 0; i12 < ne12; ++i12) {
++        for (int64_t iex = 0; iex < n_expert_used; ++iex) {
++            const int32_t expert_to_use = *(const int32_t *)(ids_host.data() + i12*ids->nb[1] + iex*ids->nb[0]);
++            if (expert_to_use < 0) {
++                ids_from_sorted_host[i12*n_expert_used + iex] = (int32_t) ne_get_rows;
++                n_skipped++;
++            }
++        }
++    }
      for (int64_t i02 = 0; i02 < ne02; ++i02) { // expert matrices
-@@ -2439,7 +3687,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+         for (int64_t i12 = 0; i12 < ne12; ++i12) { // tokens
+             for (int64_t iex = 0; iex < n_expert_used; ++iex) {
+                 const int32_t expert_to_use = *(const int32_t *)(ids_host.data() + i12*ids->nb[1] + iex*ids->nb[0]);
+-                assert(expert_to_use >= 0 && expert_to_use < ne02);
++                assert(expert_to_use >= -1 && expert_to_use < ne02);
+                 if (expert_to_use == i02) {
+                     ids_from_sorted_host[i12*n_expert_used + iex] = ids_to_sorted_host.size();
+                     ids_to_sorted_host.push_back(i12*ne11 + iex % ne11);
+@@ -2435,11 +3709,18 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor *
+             }
+         }
+     }
+-    GGML_ASSERT(ids_to_sorted_host.size() == size_t(ne_get_rows));
++    GGML_ASSERT(ids_to_sorted_host.size() + n_skipped == size_t(ne_get_rows));
++    // the rows to gather: as many as there are slots (a skipped one gathers token 0, unused)
++    while (ids_to_sorted_host.size() < size_t(ne_get_rows)) {
++        ids_to_sorted_host.push_back(0);
++    }
++    if (n_skipped > 0) {
++        CUDA_CHECK(cudaMemsetAsync((char *) dst_sorted.ptr + ne_get_rows*ne0*ts_dst_sorted, 0, ne0*ts_dst_sorted, stream));
++    }
  
      ids_to_sorted_host.insert(ids_to_sorted_host.end(), ids_from_sorted_host.begin(), ids_from_sorted_host.end());
  
@@ -3248,7 +3568,20 @@ index 9c467ce95..0aaa11c9d 100644
      CUDA_CHECK(cudaStreamSynchronize(stream));
  
      const int32_t * ids_to_sorted   = ids_buf_dev.ptr + 0*ne_get_rows;
-@@ -2897,7 +4145,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
+@@ -2849,6 +4130,12 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+         case GGML_OP_OPT_STEP_SGD:
+             ggml_cuda_opt_step_sgd(ctx, dst);
+             break;
++        case GGML_OP_HOST_SEND:
++            ggml_cuda_op_host_send(ctx, dst);
++            break;
++        case GGML_OP_HOST_RECV:
++            ggml_cuda_op_host_recv(ctx, dst);
++            break;
+         case GGML_OP_SOLVE_TRI:
+             ggml_cuda_op_solve_tri(ctx, dst);
+             break;
+@@ -2897,7 +4184,7 @@ static void ggml_backend_cuda_set_tensor_async(ggml_backend_t backend, ggml_tens
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -3257,7 +3590,7 @@ index 9c467ce95..0aaa11c9d 100644
  }
  
  static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
-@@ -2906,7 +4154,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
+@@ -2906,7 +4193,7 @@ static void ggml_backend_cuda_get_tensor_async(ggml_backend_t backend, const ggm
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -3266,7 +3599,7 @@ index 9c467ce95..0aaa11c9d 100644
  }
  
  static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data,
-@@ -2916,7 +4164,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
+@@ -2916,7 +4203,7 @@ static void ggml_backend_cuda_set_tensor_2d_async(ggml_backend_t backend, struct
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -3275,7 +3608,7 @@ index 9c467ce95..0aaa11c9d 100644
          (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cuda_ctx->stream()));
  }
  
-@@ -2927,7 +4175,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
+@@ -2927,7 +4214,7 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const
  
      GGML_ASSERT(buf->buft == ggml_backend_cuda_buffer_type(cuda_ctx->device) && "unsupported buffer type");
  
@@ -3284,7 +3617,7 @@ index 9c467ce95..0aaa11c9d 100644
          data, stride_data, (const char *) tensor->data + offset, stride_tensor, size, n_copies, cudaMemcpyDeviceToHost, cuda_ctx->stream()));
  }
  
-@@ -2964,12 +4212,12 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+@@ -2964,12 +4251,12 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
          const int src_physical = ggml_cuda_get_physical_device(cuda_ctx_src->device);
          const int dst_physical = ggml_cuda_get_physical_device(cuda_ctx_dst->device);
          if (src_physical == dst_physical) {
@@ -3299,7 +3632,7 @@ index 9c467ce95..0aaa11c9d 100644
  #endif // GGML_CUDA_NO_PEER_COPY
          }
  
-@@ -2985,7 +4233,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
+@@ -2985,7 +4272,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
          CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx_dst->stream(), cuda_ctx_src->copy_event, 0));
      } else {
          // src and dst are on the same backend
@@ -3308,7 +3641,7 @@ index 9c467ce95..0aaa11c9d 100644
      }
      return true;
  }
-@@ -3090,7 +4338,8 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
+@@ -3090,7 +4377,8 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
      return res;
  }
  
@@ -3318,7 +3651,7 @@ index 9c467ce95..0aaa11c9d 100644
  #if CUDART_VERSION >= 12000
      cudaGraphExecUpdateResultInfo result_info;
      cudaError_t stat = cudaGraphExecUpdate(instance, cuda_graph, &result_info);
-@@ -3108,12 +4357,18 @@ static void ggml_cuda_graph_update_executable(cudaGraphExec_t & instance, cudaGr
+@@ -3108,12 +4396,18 @@ static void ggml_cuda_graph_update_executable(cudaGraphExec_t & instance, cudaGr
          // The pre-existing graph exec cannot be updated due to violated constraints
          // so instead clear error and re-instantiate
          (void)cudaGetLastError();
@@ -3342,7 +3675,7 @@ index 9c467ce95..0aaa11c9d 100644
  }
  
  // number of ggml nodes per CUDA graph chunk, 0 captures the whole ggml graph as one CUDA graph
-@@ -3131,11 +4386,20 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
+@@ -3131,15 +4425,26 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
      CUDA_CHECK(cudaStreamEndCapture(cuda_ctx->stream(), &cuda_graph));
  
      if (idx < graph->instances.size()) {
@@ -3365,7 +3698,51 @@ index 9c467ce95..0aaa11c9d 100644
      }
      CUDA_CHECK(cudaGraphDestroy(cuda_graph));
  
-@@ -5084,7 +6348,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+     CUDA_CHECK(cudaGraphLaunch(graph->instances[idx], cuda_ctx->stream()));
++    cuda_ctx->op_counts.launches++;
++    cuda_ctx->op_counts.graph_launches++;
+ }
+ #endif // USE_CUDA_GRAPH
+ 
+@@ -4097,6 +5402,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+         return 0;
+     }
+ 
++    // dual-buffer fork: no fusion with a MUL_MAT_ID whose ids may hold -1 (its own paths zero the skipped rows)
++    for (int j = i; j < std::min(cgraph->n_nodes, i + 8); ++j) {
++        if (ggml_mul_mat_id_get_skips(cgraph->nodes[j])) {
++            return 0;
++        }
++    }
++
+     ggml_tensor * node = cgraph->nodes[i];
+ 
+     if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
+@@ -4891,6 +6203,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+     bool                         is_concurrent_event_active = false;
+     ggml_cuda_concurrent_event * concurrent_event           = nullptr;
+     bool                         should_launch_concurrent_events = false;
++    int64_t                      n_ops_eval = 0; // dual-buffer fork: the ops launched or captured (op counts)
+ 
+ #ifdef USE_CUDA_GRAPH
+     ggml_cuda_graph * graph      = use_cuda_graph ? cuda_ctx->cuda_graph(graph_key) : nullptr;
+@@ -5067,6 +6380,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+ #endif  // NDEBUG
+ 
+                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
++                n_ops_eval++;
++                cuda_ctx->op_counts.ops++;
++                if (!use_cuda_graph) {
++                    cuda_ctx->op_counts.launches++;
++                }
+                 if (!ok) {
+                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
+                 }
+@@ -5081,10 +6399,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+ #ifdef USE_CUDA_GRAPH
+         if (use_cuda_graph && cuda_graph_update_required) { // End CUDA graph capture
+             ggml_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
++            graph->n_ops = n_ops_eval;
  
              // drop the chunks left over from a longer graph
              for (size_t i = n_chunks; i < graph->instances.size(); ++i) {
@@ -3374,7 +3751,18 @@ index 9c467ce95..0aaa11c9d 100644
              }
              graph->instances.resize(n_chunks);
              graph_evaluated_or_captured = true; // CUDA graph has been captured
-@@ -5127,7 +6391,7 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
+@@ -5102,7 +6421,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+         // the chunks were launched during capture, otherwise launch them here
+         for (cudaGraphExec_t instance : graph->instances) {
+             CUDA_CHECK(cudaGraphLaunch(instance, cuda_ctx->stream()));
++            cuda_ctx->op_counts.launches++;
++            cuda_ctx->op_counts.graph_launches++;
+         }
++        cuda_ctx->op_counts.ops += graph->n_ops;
+ #else
+         GGML_UNUSED(graph_key);
+         graph_evaluated_or_captured = true;
+@@ -5127,7 +6449,7 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
  }
  #endif // USE_CUDA_GRAPH
  
@@ -3383,7 +3771,7 @@ index 9c467ce95..0aaa11c9d 100644
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
  
      ggml_cuda_set_device(cuda_ctx->device);
-@@ -5175,6 +6439,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -5175,6 +6497,12 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      }
  #endif // USE_CUDA_GRAPH
  
@@ -3396,7 +3784,7 @@ index 9c467ce95..0aaa11c9d 100644
      if (use_cuda_graph && cuda_graph_update_required) {
          // Start CUDA graph capture
          {
-@@ -5190,6 +6460,186 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
+@@ -5190,6 +6518,186 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend,
      return GGML_STATUS_SUCCESS;
  }
  
@@ -3583,7 +3971,23 @@ index 9c467ce95..0aaa11c9d 100644
  static void ggml_backend_cuda_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
      ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
  
-@@ -6531,8 +7981,93 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -6366,6 +7874,15 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+         case GGML_OP_DIAG:
+         case GGML_OP_SOLVE_TRI:
+             return true;
++        case GGML_OP_HOST_SEND:
++            for (int i = 0; i < 3; ++i) {
++                if (op->src[i] && (!ggml_is_contiguous(op->src[i]) || ggml_nbytes(op->src[i]) % 4 != 0)) {
++                    return false;
++                }
++            }
++            return !op->src[3] || op->src[3]->type == GGML_TYPE_F32;
++        case GGML_OP_HOST_RECV:
++            return op->type == GGML_TYPE_F32 && ggml_is_contiguous(op);
+         case GGML_OP_LIGHTNING_INDEXER:
+             return ggml_cuda_lightning_indexer_supported(dev_ctx->device, op);
+         case GGML_OP_TOP_K_MASK:
+@@ -6531,8 +8048,117 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      GGML_UNUSED(reg);
  }
  
@@ -3617,6 +4021,21 @@ index 9c467ce95..0aaa11c9d 100644
 +
 +// the runtime state of a backend as "key=value;..." (streams, pool, CUDA graphs; keys with n_: counts since the last call, which
 +// resets them). A diagnostic of the dual-buffer fork: the state after an unpark against the one after the load (DECISIONS.md 55)
++// dual-buffer fork: the ops the context ran since it started (each launched alone, or in a graph launch), the host launches
++// (an op launched alone, or a graph launch), the graph launches: out[3], cumulative
++static void ggml_backend_cuda_get_op_counts(ggml_backend_t backend, int64_t * out) {
++    const ggml_backend_cuda_context * ctx = (const ggml_backend_cuda_context *) backend->context;
++    out[0] = ctx->op_counts.ops;
++    out[1] = ctx->op_counts.launches;
++    out[2] = ctx->op_counts.graph_launches;
++}
++
++// dual-buffer fork: the exchange memory of the host exchange (ggml_host_send, ggml_host_recv) for a device
++static void * ggml_backend_cuda_host_xchg_alloc(ggml_backend_dev_t dev, size_t size) {
++    const ggml_backend_cuda_device_context * dctx = (const ggml_backend_cuda_device_context *) dev->context;
++    return ggml_cuda_host_xchg_alloc(dctx->device, size);
++}
++
 +static int ggml_backend_cuda_get_state(ggml_backend_t backend, char * buf, size_t size) {
 +    if (!backend || !ggml_backend_is_cuda(backend) || !buf || size == 0) {
 +        return 0;
@@ -3674,10 +4093,19 @@ index 9c467ce95..0aaa11c9d 100644
 +    if (strcmp(name, "ggml_backend_get_state") == 0) {
 +        return (void *)ggml_backend_cuda_get_state;
 +    }
++    if (strcmp(name, "ggml_backend_get_op_counts") == 0) {
++        return (void *)ggml_backend_cuda_get_op_counts;
++    }
++    if (strcmp(name, "ggml_backend_host_xchg_alloc") == 0) {
++        return (void *)ggml_backend_cuda_host_xchg_alloc;
++    }
++    if (strcmp(name, "ggml_backend_host_xchg_free") == 0) {
++        return (void *)ggml_cuda_host_xchg_free;
++    }
      if (strcmp(name, "ggml_backend_comm_init") == 0) {
          return (void *)ggml_backend_cuda_comm_init;
      }
-@@ -6556,6 +8091,44 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -6556,6 +8182,44 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }
@@ -3722,8 +4150,239 @@ index 9c467ce95..0aaa11c9d 100644
      return nullptr;
  }
  
+diff --git a/ggml/src/ggml-cuda/hostx.cu b/ggml/src/ggml-cuda/hostx.cu
+new file mode 100644
+index 000000000..99647d001
+--- /dev/null
++++ b/ggml/src/ggml-cuda/hostx.cu
+@@ -0,0 +1,207 @@
++#include "hostx.cuh"
++
++#include <cstdlib>
++
++// The host exchange (dual-buffer fork): the device writes tensors into fine-grained host memory and raises a flag there
++// (send); a host thread computes and raises another flag; a later kernel of the same queue polls that flag and reads the
++// result (recv). The wait is an ordinary kernel: it needs no stream wait-value support, it is captured in a CUDA/HIP graph
++// like any other kernel, and it gives up after a timeout (the result is zero then and the err word is set).
++
++#if defined(GGML_USE_HIP)
++static __device__ __forceinline__ uint32_t hx_load(const uint32_t * p) {
++    return __hip_atomic_load((uint32_t *) p, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);
++}
++static __device__ __forceinline__ void hx_store(uint32_t * p, uint32_t v) {
++    __hip_atomic_store(p, v, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);
++}
++static __device__ __forceinline__ uint64_t hx_now() {
++    return wall_clock64();
++}
++static __device__ __forceinline__ void hx_pause() {
++    __builtin_amdgcn_s_sleep(2);
++}
++#else
++static __device__ __forceinline__ uint32_t hx_load(const uint32_t * p) {
++    return *(const volatile uint32_t *) p;
++}
++static __device__ __forceinline__ void hx_store(uint32_t * p, uint32_t v) {
++    *(volatile uint32_t *) p = v;
++}
++static __device__ __forceinline__ uint64_t hx_now() {
++#if defined(GGML_USE_MUSA)
++    return clock64();
++#else
++    uint64_t t;
++    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
++    return t;
++#endif
++}
++static __device__ __forceinline__ void hx_pause() {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
++    __nanosleep(100);
++#endif
++}
++#endif
++
++struct hx_send_args {
++    const int32_t * src[3];
++    int32_t       * dst[3];
++    int             n[3];   // 32-bit words
++    const float   * work;   // nullptr: work
++    int32_t       * out;    // the device's copy of the work flag
++    uint32_t      * flag;
++    const uint32_t * epoch;
++};
++
++struct hx_recv_args {
++    const int32_t  * work;
++    const uint32_t * flag;
++    const uint32_t * epoch;
++    uint32_t       * err;
++    const float    * res;
++    float          * dst;
++    int              n;
++    uint64_t         timeout; // in hx_now ticks
++};
++
++static __global__ void k_host_send(const hx_send_args a) {
++    for (int i = 0; i < 3; ++i) {
++        for (int j = threadIdx.x; j < a.n[i]; j += blockDim.x) {
++            a.dst[i][j] = a.src[i][j];
++        }
++    }
++    __threadfence_system();
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        const int32_t w = a.work ? (*a.work > 0.5f ? 1 : 0) : 1;
++        *a.out = w;
++        const uint32_t ep = hx_load(a.epoch);
++        __threadfence_system();
++        hx_store(a.flag, 2u*ep + (uint32_t) w);
++        __threadfence_system();
++    }
++}
++
++// every block polls the flag on its own (no grid-wide barrier), then copies its part of the result
++static __global__ void k_host_recv(const hx_recv_args a) {
++    __shared__ int ok;
++    if (threadIdx.x == 0) {
++        int r = 0;
++        if (*a.work) {
++            const uint32_t ep = hx_load(a.epoch);
++            const uint64_t t0 = hx_now();
++            for (;;) {
++                if (hx_load(a.flag) == ep) {
++                    r = 1;
++                    break;
++                }
++                if (hx_now() - t0 > a.timeout) {
++                    hx_store(a.err, 1u);
++                    break;
++                }
++                hx_pause();
++            }
++            __threadfence_system();
++        }
++        ok = r;
++    }
++    __syncthreads();
++    const int stride = blockDim.x*gridDim.x;
++    for (int j = blockIdx.x*blockDim.x + threadIdx.x; j < a.n; j += stride) {
++        a.dst[j] = ok ? a.res[j] : 0.0f;
++    }
++}
++
++static uint64_t hx_timeout_ticks(int device) {
++    static int64_t ms = -1;
++    if (ms < 0) {
++        const char * e = getenv("GGML_HOST_XCHG_TIMEOUT_MS");
++        ms = e && atoll(e) > 0 ? atoll(e) : 5000;
++    }
++#if defined(GGML_USE_HIP)
++    static int khz[GGML_CUDA_MAX_DEVICES] = {0};
++    if (khz[device] == 0) {
++        int v = 0;
++        if (hipDeviceGetAttribute(&v, hipDeviceAttributeWallClockRate, device) != hipSuccess || v <= 0) {
++            (void) hipGetLastError();
++            v = 100000; // 100 MHz, the usual rate
++        }
++        khz[device] = v;
++    }
++    return (uint64_t) ms * (uint64_t) khz[device];
++#elif defined(GGML_USE_MUSA)
++    GGML_UNUSED(device);
++    return (uint64_t) ms * 2000000ull; // clock cycles at ~2 GHz
++#else
++    GGML_UNUSED(device);
++    return (uint64_t) ms * 1000000ull; // ns
++#endif
++}
++
++void ggml_cuda_op_host_send(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    ggml_host_xchg x;
++    memcpy(&x, dst->op_params, sizeof(x));
++    hx_send_args a = {};
++    for (int i = 0; i < 3; ++i) {
++        const ggml_tensor * s = dst->src[i];
++        if (s) {
++            GGML_ASSERT(ggml_is_contiguous(s) && ggml_nbytes(s) % 4 == 0);
++            a.src[i] = (const int32_t *) s->data;
++            a.dst[i] = (int32_t *) ((char *) x.base + x.off[i]);
++            a.n[i]   = (int) (ggml_nbytes(s)/4);
++        }
++    }
++    a.work  = dst->src[3] ? (const float *) dst->src[3]->data : nullptr;
++    a.out   = (int32_t *) dst->data;
++    a.flag  = (uint32_t *) ((char *) x.base + x.flag);
++    a.epoch = x.epoch;
++    k_host_send<<<1, 512, 0, ctx.stream()>>>(a);
++}
++
++void ggml_cuda_op_host_recv(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    ggml_host_xchg x;
++    memcpy(&x, dst->op_params, sizeof(x));
++    GGML_ASSERT(dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst));
++    hx_recv_args a = {};
++    a.work    = (const int32_t *) dst->src[0]->data;
++    a.flag    = (const uint32_t *) ((const char *) x.base + x.flag);
++    a.epoch   = x.epoch;
++    a.err     = (uint32_t *) ((char *) x.base + x.err);
++    a.res     = (const float *) ((const char *) x.base + x.off[0]);
++    a.dst     = (float *) dst->data;
++    a.n       = (int) ggml_nelements(dst);
++    a.timeout = hx_timeout_ticks(ctx.device);
++    const int nblocks = std::max(1, std::min(64, (a.n + 255)/256));
++    k_host_recv<<<nblocks, 256, 0, ctx.stream()>>>(a);
++}
++
++void * ggml_cuda_host_xchg_alloc(int device, size_t size) {
++    ggml_cuda_set_device(device);
++    void * ptr = nullptr;
++#if defined(GGML_USE_HIP)
++    // fine-grained: a running kernel sees the host's writes and the host sees the kernel's
++    hipError_t err = hipHostMalloc(&ptr, size, hipHostMallocMapped | hipHostMallocCoherent | hipHostMallocPortable);
++#else
++    cudaError_t err = cudaHostAlloc(&ptr, size, cudaHostAllocMapped | cudaHostAllocPortable);
++#endif
++    if (err != cudaSuccess || ptr == nullptr) {
++        (void) cudaGetLastError();
++        GGML_LOG_WARN("%s: no exchange memory of %.1f MiB: %s\n", __func__, size / 1048576.0, cudaGetErrorString(err));
++        return nullptr;
++    }
++    void * dptr = nullptr;
++    if (cudaHostGetDevicePointer(&dptr, ptr, 0) != cudaSuccess || dptr != ptr) {
++        (void) cudaGetLastError();
++        GGML_LOG_WARN("%s: the device addresses the exchange memory with another pointer, not used\n", __func__);
++        CUDA_CHECK(cudaFreeHost(ptr));
++        return nullptr;
++    }
++    memset(ptr, 0, size);
++    return ptr;
++}
++
++void ggml_cuda_host_xchg_free(void * ptr) {
++    if (ptr) {
++        CUDA_CHECK(cudaFreeHost(ptr));
++    }
++}
+diff --git a/ggml/src/ggml-cuda/hostx.cuh b/ggml/src/ggml-cuda/hostx.cuh
+new file mode 100644
+index 000000000..938e95025
+--- /dev/null
++++ b/ggml/src/ggml-cuda/hostx.cuh
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include "common.cuh"
++
++// the host exchange (dual-buffer fork, the expert cache's CPU helper): ggml_host_send, ggml_host_recv
++void ggml_cuda_op_host_send(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++void ggml_cuda_op_host_recv(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
++// host memory for the exchange: pinned, fine-grained (coherent while a kernel runs), the device uses the host pointer;
++// nullptr if the device cannot (the device pointer differs, or the allocation failed)
++void * ggml_cuda_host_xchg_alloc(int device, size_t size);
++void   ggml_cuda_host_xchg_free(void * ptr);
 diff --git a/ggml/src/ggml-cuda/mmq.cu b/ggml/src/ggml-cuda/mmq.cu
-index 367657508..d16674fe6 100644
+index 367657508..3ee8e9aa0 100644
 --- a/ggml/src/ggml-cuda/mmq.cu
 +++ b/ggml/src/ggml-cuda/mmq.cu
 @@ -215,7 +215,7 @@ void ggml_cuda_mul_mat_q(
@@ -3735,6 +4394,25 @@ index 367657508..d16674fe6 100644
              }
          }
      }
+@@ -321,7 +321,17 @@ void ggml_cuda_mul_mat_q(
+ 
+     // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
+     // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
+-    const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
++    // dual-buffer fork: ids that may hold -1 (ggml_mul_mat_id_set_skips): no expert claims those slots, so the columns
++    // below the first expert's, their tiles and their result rows are never written: all zeroed first (a tile with no
++    // columns returns at once), and no scatter (it would write the -1 slots' rows)
++    const bool skips = ggml_mul_mat_id_get_skips(dst);
++    const bool dedup_bcast = ne11 == 1 && n_expert_used > 1 && !skips;
++    if (skips) {
++        CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
++        CUDA_CHECK(cudaMemsetAsync(ids_src1.get(), 0, ne_get_rows*sizeof(int32_t), stream));
++        CUDA_CHECK(cudaMemsetAsync(ids_dst.get(), 0, (ne_get_rows + J_best - 1)*sizeof(int32_t), stream));
++        CUDA_CHECK(cudaMemsetAsync(tile_spec.get(), 0, ntj*sizeof(ggml_cuda_mm_id_tile_spec), stream));
++    }
+ 
+     {
+         GGML_ASSERT(ids->nb[0] == ggml_element_size(ids));
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
 index 8f79123af..94a1bfc94 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
@@ -8721,6 +9399,103 @@ index dba9d8ca8..d051ba570 100644
      for (auto &c : compiles) {
          c.wait();
      }
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index f8cf75b3a..c6c96c2e5 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -1115,9 +1115,12 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "OPT_STEP_SGD",
+ 
+     "GLU",
++
++    "HOST_SEND",
++    "HOST_RECV",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
++static_assert(GGML_OP_COUNT == 104, "GGML_OP_COUNT != 104");
+ 
+ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "none",
+@@ -1231,9 +1234,12 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "sgd(x)",
+ 
+     "glu(x)",
++
++    "host_send(x)",
++    "host_recv(x)",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
++static_assert(GGML_OP_COUNT == 104, "GGML_OP_COUNT != 104");
+ 
+ static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
+ 
+@@ -3481,6 +3487,64 @@ struct ggml_tensor * ggml_mul_mat_id(
+     return result;
+ }
+ 
++// ggml_mul_mat_id_set_skips: the mark in the last op parameter (0, 1: accumulator precision, hint; 3: src precision)
++
++void ggml_mul_mat_id_set_skips(struct ggml_tensor * a) {
++    GGML_ASSERT(a->op == GGML_OP_MUL_MAT_ID);
++    ggml_set_op_params_i32(a, GGML_MAX_OP_PARAMS/sizeof(int32_t) - 1, 1);
++}
++
++bool ggml_mul_mat_id_get_skips(const struct ggml_tensor * a) {
++    return a->op == GGML_OP_MUL_MAT_ID && ggml_get_op_params_i32(a, GGML_MAX_OP_PARAMS/sizeof(int32_t) - 1) != 0;
++}
++
++// ggml_host_send, ggml_host_recv
++
++static_assert(sizeof(struct ggml_host_xchg) <= GGML_MAX_OP_PARAMS, "ggml_host_xchg does not fit the op parameters");
++
++struct ggml_tensor * ggml_host_send(
++        struct ggml_context         * ctx,
++        struct ggml_tensor          * a,
++        struct ggml_tensor          * b,
++        struct ggml_tensor          * c,
++        struct ggml_tensor          * work,
++        const struct ggml_host_xchg * x) {
++    GGML_ASSERT(a && ggml_is_contiguous(a));
++    GGML_ASSERT(!b || ggml_is_contiguous(b));
++    GGML_ASSERT(!c || ggml_is_contiguous(c));
++    GGML_ASSERT(!work || (work->type == GGML_TYPE_F32 && ggml_nelements(work) == 1));
++
++    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
++    ggml_set_op_params(result, x, sizeof(*x));
++
++    result->op     = GGML_OP_HOST_SEND;
++    result->src[0] = a;
++    result->src[1] = b;
++    result->src[2] = c;
++    result->src[3] = work;
++
++    return result;
++}
++
++struct ggml_tensor * ggml_host_recv(
++        struct ggml_context         * ctx,
++        struct ggml_tensor          * sent,
++        struct ggml_tensor          * after,
++        int64_t                       ne0,
++        int64_t                       ne1,
++        const struct ggml_host_xchg * x) {
++    GGML_ASSERT(sent && sent->op == GGML_OP_HOST_SEND);
++
++    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne0, ne1);
++    ggml_set_op_params(result, x, sizeof(*x));
++
++    result->op     = GGML_OP_HOST_RECV;
++    result->src[0] = sent;
++    result->src[1] = after;
++
++    return result;
++}
++
+ // ggml_out_prod
+ 
+ static inline bool ggml_can_out_prod(const struct ggml_tensor * t0, const struct ggml_tensor * t1) {
 diff --git a/include/llama.h b/include/llama.h
 index 3877b69e2..9e47f4a73 100644
 --- a/include/llama.h
@@ -8840,7 +9615,7 @@ index 97250c2e8..ddcb3d8e5 100644
      llama-memory-hybrid-iswa.cpp
      llama-memory-hybrid-idx.cpp
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index ea20062a6..c145801c7 100644
+index ea20062a6..86ba9befd 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -9,14 +9,48 @@
@@ -9196,7 +9971,7 @@ index ea20062a6..c145801c7 100644
      // wait for any pending asynchronous copies into the output buffers before they are freed
      synchronize();
  
-@@ -781,136 +1048,952 @@ static int llama_graph_n_input_tensors(ggml_cgraph * gf) {
+@@ -781,133 +1048,1038 @@ static int llama_graph_n_input_tensors(ggml_cgraph * gf) {
  }
  
  void llama_context::sched_new(size_t max_nodes, bool parallel) {
@@ -9576,8 +10351,6 @@ index ea20062a6..c145801c7 100644
  
 -    // avoid reserving graphs with zero outputs - assume one output per sequence
 -    const int n_outputs = n_seqs;
--
--    LLAMA_LOG_DEBUG("%s: worst-case: n_tokens = %d, n_seqs = %d, n_outputs = %d\n", __func__, n_tokens, n_seqs, n_outputs);
 +    // the K/V tensors were reallocated (here or in a state load): new graph and scheduler reservation
 +    if (kv->generation() != zones_kv_gen) {
 +        zones_kv_gen       = kv->generation();
@@ -9585,7 +10358,7 @@ index ea20062a6..c145801c7 100644
 +        sched_need_reserve = true;
 +    }
  
--    resolve_fused_ops(mctx.get(), n_seqs);
+-    LLAMA_LOG_DEBUG("%s: worst-case: n_tokens = %d, n_seqs = %d, n_outputs = %d\n", __func__, n_tokens, n_seqs, n_outputs);
 +    if (size_in != zones_kv_size || n_off > 0 || n_on > 0) {
 +        char what[96];
 +        snprintf(what, sizeof(what), "KV %u -> %u cells, %d flex steps off, %d back", size_in, zones_kv_size, n_off, n_on);
@@ -9593,20 +10366,57 @@ index ea20062a6..c145801c7 100644
 +    }
 +}
  
--    // reserve worst-case graph
--    int n_splits_pp        = -1;
--    int n_nodes_pp         = -1;
--    int n_inputs_pp        = -1;
--    int n_input_tensors_pp = -1;
-+void llama_context::zones_compute_booked() {
-+    // the compute buffer on the device is reserved again for the current KV size: the budget books the change; a smaller
-+    // one is memory back, the flex steps that are off are tried again after the reservation
+-    resolve_fused_ops(mctx.get(), n_seqs);
++size_t llama_context::zones_device_compute_bytes() const {
 +    ggml_backend_dev_t dev = zones_dev();
 +    size_t bytes = 0;
 +    for (size_t i = 0; i < backend_ptrs.size() && dev; ++i) {
 +        if (ggml_backend_buft_get_device(backend_buft[i]) == dev && !ggml_backend_buft_is_host(backend_buft[i])) {
 +            bytes += backend_buf_exp_size[i];
 +        }
++    }
++    return bytes;
++}
+ 
+-    // reserve worst-case graph
+-    int n_splits_pp        = -1;
+-    int n_nodes_pp         = -1;
+-    int n_inputs_pp        = -1;
+-    int n_input_tensors_pp = -1;
++void llama_context::ecache_compute_mode(uint32_t n_tokens) {
++    static const bool on = !(getenv("LLAMA_EXPERT_CACHE_GEN_BUFFER") && strcmp(getenv("LLAMA_EXPERT_CACHE_GEN_BUFFER"), "0") == 0);
++    const bool active = on && ecache && !ecache->released() && !parked && zones_headroom_set && !model.no_alloc() &&
++        cparams.n_ubatch > (uint32_t) llama_expert_cache::max_batch() && !cparams.training;
++    const bool small = active && (int64_t) n_tokens <= llama_expert_cache::max_batch();
++    gen_small_count = small ? gen_small_count + 1 : 0;
++    if (!gen_small && small && gen_small_count >= 2) {
++        // the second small batch in a row (generation): the reserve books the smaller buffer, the cache takes the room
++        gen_small = true;
++        sched_need_reserve = true;
++        LLAMA_LOG_INFO("%s: expert cache: generation: the compute buffer for batches of up to %lld tokens only, its room to the cache%s",
++            __func__, (long long) llama_expert_cache::max_batch(), "\n");
++    } else if (gen_small && !small) {
++        // a large batch (a prompt): its buffer booked now, so the zone step takes the room from the cache before it is allocated
++        const int64_t delta = (int64_t) gen_big_bytes - (int64_t) zones_compute_bytes;
++        if (active && delta > 0) {
++            zones_headroom -= delta;
++            zones_compute_bytes = gen_big_bytes;
++        }
++        gen_small = false;
++        sched_need_reserve = true;
++    }
++}
+ 
+-    int n_splits_tg        = -1;
+-    int n_nodes_tg         = -1;
+-    int n_inputs_tg        = -1;
+-    int n_input_tensors_tg = -1;
++void llama_context::zones_compute_booked() {
++    // the compute buffer on the device is reserved again for the current KV size: the budget books the change; a smaller
++    // one is memory back, the flex steps that are off are tried again after the reservation
++    const size_t bytes = zones_device_compute_bytes();
++    if (!gen_small) {
++        gen_big_bytes = bytes; // the large reservation (the one a prompt needs)
 +    }
 +    if (zones_headroom_set && bytes != zones_compute_bytes) {
 +        const int64_t delta = (int64_t) bytes - (int64_t) zones_compute_bytes;
@@ -9621,10 +10431,7 @@ index ea20062a6..c145801c7 100644
 +    zones_internal_booked();
 +}
  
--    int n_splits_tg        = -1;
--    int n_nodes_tg         = -1;
--    int n_inputs_tg        = -1;
--    int n_input_tensors_tg = -1;
+-    const uint32_t n_outputs_pp = std::min(n_tokens, cparams.n_outputs_max);
 +// the free VRAM by the kernel driver (amdgpu sysfs: mem_info_vram_total - mem_info_vram_used) of the card whose total is closest
 +// to total (within 1/16); false if there is none (not Linux, not amdgpu)
 +static bool zones_sysfs_free(size_t total, size_t & free_out) {
@@ -9652,21 +10459,6 @@ index ea20062a6..c145801c7 100644
 +#endif
 +}
  
--    const uint32_t n_outputs_pp = std::min(n_tokens, cparams.n_outputs_max);
-+ggml_backend_dev_t llama_context::zones_dev() const {
-+    const auto flex = model.flex_layers();
-+    if (!flex.empty()) {
-+        return model.flex_gpu_dev(flex.front());
-+    }
-+    for (const auto & b : backends) {
-+        ggml_backend_dev_t dev = ggml_backend_get_device(b.get());
-+        if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-+            return dev;
-+        }
-+    }
-+    return nullptr;
-+}
- 
 -    // reserve pp (prompt processing) graph first so that buffers are only allocated once
 -    {
 -        auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(),
@@ -9680,6 +10472,20 @@ index ea20062a6..c145801c7 100644
 -            }
 -            if (!gf) {
 -                throw std::runtime_error("failed to allocate compute pp buffers");
++ggml_backend_dev_t llama_context::zones_dev() const {
++    const auto flex = model.flex_layers();
++    if (!flex.empty()) {
++        return model.flex_gpu_dev(flex.front());
++    }
++    for (const auto & b : backends) {
++        ggml_backend_dev_t dev = ggml_backend_get_device(b.get());
++        if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++            return dev;
++        }
++    }
++    return nullptr;
++}
++
 +size_t llama_context::zones_clamp(bool up, bool rest) {
 +    ggml_backend_dev_t dev = zones_dev();
 +    if (!dev) {
@@ -9864,12 +10670,10 @@ index ea20062a6..c145801c7 100644
 +            return b.get();
          }
      }
+-
 +    return nullptr;
 +}
- 
--    for (size_t i = 0; i < backend_ptrs.size(); ++i) {
--        ggml_backend_t             backend = backend_ptrs[i];
--        ggml_backend_buffer_type_t buft    = backend_buft[i];
++
 +void llama_context::ecache_init() {
 +    if (!llama_expert_cache_params::enabled()) {
 +        if (model.hparams.n_expert > 0) {
@@ -9910,7 +10714,7 @@ index ea20062a6..c145801c7 100644
 +        (ecache->bytes() == 0 || ecache->min_step() > 0);
 +}
 +
-+size_t llama_context::ecache_fit(int64_t room, const char * why) {
++size_t llama_context::ecache_fit(int64_t room, const char * why, bool exact) {
 +    if (!ecache || ecache->released()) {
 +        return 0;
 +    }
@@ -9923,7 +10727,8 @@ index ea20062a6..c145801c7 100644
 +    // on top (or to fill the cache); a shrink frees at least a step. A small change reallocates nothing, and the room a shrink
 +    // makes is not taken back by the next growth
 +    const int64_t step = (int64_t) ecache->step();
-+    if (room > 0) {
++    // exact: the room as it is (the generation's smaller compute buffer: it comes back for the next prompt, no hysteresis)
++    if (room > 0 && !exact) {
 +        const bool fills = cur + (size_t) room >= max;
 +        if (!fills && room < 2*step) {
 +            return cur;
@@ -9981,6 +10786,60 @@ index ea20062a6..c145801c7 100644
 +    if (ecache) {
 +        ecache->report(slot, task);
 +    }
++    // the old placement (or a context without the expert cache): the timed token split by split (the cache prints its own)
++    if (tok_have_bd && (!ecache || ecache->released())) {
++        const auto & bd = tok_bd;
++        const double wall  = tok_bd_wall_us / 1000.0;
++        const double other = (bd.dev_us + bd.dev_copy_us + bd.cpu_us + bd.cpu_copy_us) / 1000.0;
++        LLAMA_LOG_INFO("llama_context: slot %d, task %d: a token, every split on its own: %.2f ms = the device splits %.2f ms in %d splits "
++            "(%.3f ms per split) + their input copies %.2f ms + the CPU splits %.2f ms in %d + the rest %.2f ms (the host side between the "
++            "splits); %d splits; an overlapped token: %.2f ms%s", slot, task, wall, bd.dev_us / 1000.0, bd.n_dev,
++            bd.n_dev ? bd.dev_us / 1000.0 / bd.n_dev : 0.0, bd.dev_copy_us / 1000.0, (bd.cpu_us + bd.cpu_copy_us) / 1000.0, bd.n_cpu,
++            std::max(0.0, wall - other), tok_splits, tok_wall_us / 1000.0, "\n");
++    }
++    // the prompt's op offload: the experts uploaded, copied on the device (the cached ones, LLAMA_EXPERT_CACHE_PROMPT_BANKS=0),
++    // the waits for the ids
++    if (pp_readbacks > 0) {
++        LLAMA_LOG_INFO("llama_context: slot %d, task %d: the prompt's op offload: %.0f MiB of experts uploaded, %.0f MiB copied on the device, "
++            "%llu id readbacks (%.1f ms)\n", slot, task, pp_up_bytes / 1048576.0, pp_d2d_bytes / 1048576.0,
++            (unsigned long long) pp_readbacks, pp_readback_us / 1000.0);
++    }
++    pp_up_bytes = pp_d2d_bytes = pp_readbacks = 0;
++    pp_readback_us = 0;
++    if (tok_dev_ops > 0 || tok_cpu_ops > 0) {
++        LLAMA_LOG_INFO("llama_context: slot %d, task %d: a token: %d splits, %d device ops, %d CPU ops%s%s", slot, task, tok_splits,
++            tok_dev_ops, tok_cpu_ops, tok_ops[0] >= 0 ? format("; the device ran %lld ops in %lld host launches (%lld graph launches, "
++            "%lld ops launched alone)", (long long) tok_ops[0], (long long) tok_ops[1], (long long) tok_ops[2],
++            (long long) (tok_ops[1] - tok_ops[2])).c_str() : "", "\n");
++    }
++    tok_have_bd     = false;
++    tok_timing_next = true; // the first generated token of the next request
++    tok_dev_ops = tok_cpu_ops = 0;
++    tok_ops[0] = -1;
++}
++
++bool llama_context::tok_op_counts(int64_t * out) {
++    if (!tok_op_checked) {
++        tok_op_checked = true;
++        for (const auto & b : backends) {
++            ggml_backend_dev_t d = ggml_backend_get_device(b.get());
++            if (!d || ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++                continue;
++            }
++            auto * fn = (void (*)(ggml_backend_t, int64_t *)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(d),
++                "ggml_backend_get_op_counts");
++            if (fn) {
++                tok_op_counts_fn = fn;
++                tok_op_backend   = b.get();
++                break;
++            }
++        }
++    }
++    if (!tok_op_counts_fn) {
++        return false;
++    }
++    tok_op_counts_fn(tok_op_backend, out);
++    return true;
 +}
 +
 +void llama_context::zones_static(size_t extra) {
@@ -10131,9 +10990,11 @@ index ea20062a6..c145801c7 100644
 +    const int64_t t_start_us = ggml_time_us();
 +
 +    const uint32_t n_seqs = cparams.n_seq_max;
-+    const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
++    // generation with the expert cache: batches of up to its small batch size only (ecache_compute_mode)
++    const uint32_t n_tokens = gen_small ? std::min({ cparams.n_ctx, cparams.n_ubatch, std::max<uint32_t>(n_seqs, (uint32_t) llama_expert_cache::max_batch()) }) :
++        std::min(cparams.n_ctx, cparams.n_ubatch);
 +
-+    const size_t max_nodes = this->graph_max_nodes(n_tokens);
++    const size_t max_nodes = this->graph_max_nodes(std::min(cparams.n_ctx, cparams.n_ubatch));
 +
 +    LLAMA_LOG_DEBUG("%s: max_nodes = %zu\n", __func__, max_nodes);
 +
@@ -10237,13 +11098,10 @@ index ea20062a6..c145801c7 100644
 +        }
 +    }
 +
-+    for (size_t i = 0; i < backend_ptrs.size(); ++i) {
-+        ggml_backend_t             backend = backend_ptrs[i];
-+        ggml_backend_buffer_type_t buft    = backend_buft[i];
-         if (!model.no_alloc()) {
-             backend_buf_exp_size[i] = ggml_backend_sched_get_buffer_size(sched.get(), backend);
-         }
-@@ -942,6 +2025,8 @@ void llama_context::sched_reserve() {
+     for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+         ggml_backend_t             backend = backend_ptrs[i];
+         ggml_backend_buffer_type_t buft    = backend_buft[i];
+@@ -942,6 +2114,8 @@ void llama_context::sched_reserve() {
  
      LLAMA_LOG_INFO("%s: reserve took %.2f ms, sched copies = %d\n",
              __func__, (t_end_us - t_start_us)/1000.0, ggml_backend_sched_get_n_copies(sched.get()));
@@ -10252,7 +11110,29 @@ index ea20062a6..c145801c7 100644
  }
  
  void llama_context::synchronize() {
-@@ -1688,7 +2773,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -950,6 +2124,9 @@ void llama_context::synchronize() {
+     }
+ 
+     ggml_backend_sched_synchronize(sched.get());
++    if (ecache) {
++        ecache->stream_wait(); // the stream path's helper is done with the token too
++    }
+ 
+     // FIXME: if multiple single tokens are evaluated without a synchronization,
+     // the stats will be added to the prompt evaluation stats
+@@ -1681,6 +2858,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         return nullptr;
+     }
+ 
++    // the stream path's helper is done with the previous token before its CPU graph is reused or rebuilt
++    if (ecache) {
++        ecache->stream_wait();
++    }
++
+     auto * res = get_gf_res_prev();
+     auto * gf  = res->get_gf();
+ 
+@@ -1688,7 +2870,28 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
      // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
      const auto gparams = graph_params(res, ubatch, mctx, gtype);
  
@@ -10282,7 +11162,7 @@ index ea20062a6..c145801c7 100644
          //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
  
          // with pipeline parallelism, the previous graph_compute_async may still be running
-@@ -1724,7 +2830,21 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1724,7 +2927,21 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
              return nullptr;
          }
  
@@ -10305,7 +11185,7 @@ index ea20062a6..c145801c7 100644
      }
  
      // set the input data for the input tensors
-@@ -1737,12 +2857,90 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1737,12 +2954,138 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
          //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
      }
  
@@ -10324,29 +11204,75 @@ index ea20062a6..c145801c7 100644
 +        }
 +    }
 +
-+    // the expert cache: one generated token of every few windows is timed per layer (the two sides one after the other)
++    // the expert cache: one generated token of every few windows is timed per layer (the two sides one after the other);
++    // without it the first generated token of each request (docs/DECISIONS.md 75); the token after a timed one is timed
++    // as a whole, its ops counted
 +    const bool ecache_mixed = ecache && !ecache->released() && !parked;
 +    const bool ecache_small = ecache_mixed && (int64_t) ubatch.n_tokens <= llama_expert_cache::max_batch();
++    const bool tok_small    = moe_stats_gen && !parked && (int64_t) ubatch.n_tokens <= llama_expert_cache::max_batch();
 +    const bool ecache_timed = ecache_small && moe_stats_gen && ecache->want_timing(); // a generated token
++    const bool plain_timed  = !ecache_mixed && tok_small && tok_timing_next;
++    const bool any_timed    = ecache_timed || plain_timed;
 +    const bool ecache_wall  = ecache_small && moe_stats_gen && !ecache_timed && ecache_wall_next;
++    const bool plain_wall   = !ecache_mixed && tok_small && !plain_timed && tok_wall_next;
++    if (any_timed) {
++        ggml_backend_sched_set_overlap(sched.get(), ecache != nullptr, true);
++    }
 +    if (ecache_timed) {
-+        ggml_backend_sched_set_overlap(sched.get(), true, true);
 +        ecache->timed_begin();
 +    }
 +    ecache_ubatch_gen = moe_stats_gen;
 +
-+    const int64_t t_graph0 = ecache_timed || ecache_wall ? ggml_time_us() : 0;
++    // the stream path: the helper computes the CPU side of this graph's mixed layers while the device runs it
++    if (ecache_mixed && !res->ec_stream.layers.empty()) {
++        ecache->stream_begin(res->ec_stream, cparams.n_threads);
++    }
++
++    int64_t ops0[3] = { 0, 0, 0 };
++    const bool count_ops = (ecache_wall || plain_wall) && tok_op_counts(ops0);
++    const int64_t t_graph0 = any_timed || ecache_wall || plain_wall ? ggml_time_us() : 0;
      const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
      if (status != GGML_STATUS_SUCCESS) {
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
          ret = status;
          return nullptr;
      }
-+    if (ecache_wall) {
-+        // an overlapped token as a whole (the wait is the one the logits need anyway)
++    if (ecache_wall || plain_wall) {
++        // an overlapped token as a whole (the wait is the one the logits need anyway), its ops
 +        ggml_backend_sched_synchronize(sched.get());
-+        ecache->set_token_wall(ggml_time_us() - t_graph0);
-+        ecache_wall_next = false;
++        const int64_t wall = ggml_time_us() - t_graph0;
++        if (ecache_wall) {
++            ecache->set_token_wall(wall);
++            ecache_wall_next = false;
++        }
++        tok_wall_us   = wall;
++        tok_wall_next = false;
++        tok_splits    = ggml_backend_sched_get_n_splits(sched.get());
++        tok_dev_ops   = tok_op_backend ? ggml_backend_sched_get_n_ops(sched.get(), tok_op_backend) : 0;
++        tok_cpu_ops   = backend_cpu ? ggml_backend_sched_get_n_ops(sched.get(), backend_cpu) : 0;
++        if (!tok_op_backend) {
++            for (const auto & b : backends) {
++                if (b.get() != backend_cpu) {
++                    tok_dev_ops += ggml_backend_sched_get_n_ops(sched.get(), b.get());
++                }
++            }
++        }
++        int64_t ops1[3] = { 0, 0, 0 };
++        if (count_ops && tok_op_counts(ops1)) {
++            for (int i = 0; i < 3; ++i) {
++                tok_ops[i] = ops1[i] - ops0[i];
++            }
++        }
++    }
++    if (plain_timed) {
++        ggml_backend_sched_synchronize(sched.get());
++        tok_bd_wall_us = ggml_time_us() - t_graph0;
++        ggml_backend_sched_set_overlap(sched.get(), ecache != nullptr, false);
++        ggml_backend_sched_get_breakdown(sched.get(), &tok_bd);
++        tok_splits      = ggml_backend_sched_get_n_splits(sched.get());
++        tok_have_bd     = true;
++        tok_timing_next = false;
++        tok_wall_next   = true;
 +    }
 +
 +    if (ecache_mixed) {
@@ -10356,6 +11282,7 @@ index ea20062a6..c145801c7 100644
 +            ggml_backend_sched_synchronize(sched.get());
 +            const int64_t wall = ggml_time_us() - t_graph0;
 +            ggml_backend_sched_set_overlap(sched.get(), true, false);
++            tok_wall_next = true;
 +            ecache->set_graph_info(ggml_backend_sched_get_n_splits(sched.get()), n_ot);
 +            for (int i = 0; i < n_ot; ++i) {
 +                const char * name = ot[i].cpu_node ? ggml_get_name(ot[i].cpu_node) : "";
@@ -10370,7 +11297,8 @@ index ea20062a6..c145801c7 100644
 +            ecache_wall_next = true;
 +        }
 +        // the mixed layers ran their two sides one after the other: no silent fallback
-+        if (ecache_small && ecache->overlap() && ecache->has_mixed() && n_ot == 0 && !profiled && ecache_overlap_warned < 1) {
++        if (ecache_small && ecache->overlap() && ecache->has_mixed() && n_ot == 0 && !profiled && ecache_overlap_warned < 1 &&
++                res->ec_stream.layers.empty()) {
 +            ecache_overlap_warned++;
 +            LLAMA_LOG_WARN("%s: expert cache: the scheduler did not overlap the device and the CPU side of the MoE layers%s\n", __func__,
 +                cparams.cb_eval ? " (an eval callback is set: LLAMA_MOE_STATS or LLAMA_MOE_TRACE, measuring mode)" : "");
@@ -10396,7 +11324,7 @@ index ea20062a6..c145801c7 100644
  
      ret = GGML_STATUS_SUCCESS;
  
-@@ -1750,6 +2948,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+@@ -1750,6 +3093,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
  }
  
  int llama_context::encode(const llama_batch_ext & batch_inp) {
@@ -10404,7 +11332,7 @@ index ea20062a6..c145801c7 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -1998,11 +3197,21 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
+@@ -1998,11 +3342,21 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
  }
  
  int llama_context::decode(const llama_batch_ext & batch_inp) {
@@ -10426,11 +11354,15 @@ index ea20062a6..c145801c7 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -2089,6 +3298,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2089,18 +3443,56 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
      }
      embd_seq.clear();
  
-+    // batch boundary: the zone rule and the debug moves run before this batch is queued (and accounted in the perf stats)
+-    if (t_compute_start_us == 0) {
+-        t_compute_start_us = ggml_time_us();
++    // batch boundary: the zone rule and the debug moves run before this batch is queued (and accounted in the perf stats);
++    // first the compute buffer of the expert cache's generation (a large batch books the large one: the zone step makes room)
++    ecache_compute_mode(n_tokens_all);
 +    zones_step(n_tokens_all);
 +    zones_t_batch_us = ggml_time_us(); // the idle time before a shrink counts from here
 +
@@ -10444,11 +11376,17 @@ index ea20062a6..c145801c7 100644
 +                sched_need_reserve = true;
 +            }
 +        }
-+    }
+     }
+-    n_queued_tokens += n_tokens_all;
+-
+-    output_swaps.clear();
+-    embd_batch_idxs.clear();
 +    flex_test_tokens += n_tokens_all;
-+
-+    sched_reserve();
-+
+ 
+     sched_reserve();
+ 
+-    bool did_optimize = false;
+-
 +    // the compute buffer got smaller (the KV shrank): measure again and put flex steps back
 +    if (zones_retry_put_back) {
 +        zones_retry_put_back = false;
@@ -10457,34 +11395,45 @@ index ea20062a6..c145801c7 100644
 +            if (const int n_on = zones_put_back()) {
 +                zones_log_state(format("compute buffer smaller, %d flex steps back", n_on).c_str());
 +            }
++        } else if (ecache_below_max()) {
++            // the expert cache takes the room (the generation's smaller compute buffer, docs/DECISIONS.md 75), all of it
++            ggml_backend_sched_synchronize(sched.get());
++            zones_clamp(true);
++            const int64_t room   = zones_headroom - zones_ecache_keep;
++            const size_t  before = ecache->bytes();
++            const size_t  after  = room > 0 ? ecache_fit(room, "the generation's compute buffer is smaller", true) : before;
++            zones_headroom -= (int64_t) after - (int64_t) before;
 +        }
 +    }
 +
-     if (t_compute_start_us == 0) {
-         t_compute_start_us = ggml_time_us();
-     }
-@@ -2097,8 +3336,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
-     output_swaps.clear();
-     embd_batch_idxs.clear();
- 
--    sched_reserve();
--
-     bool did_optimize = false;
- 
++    if (t_compute_start_us == 0) {
++        t_compute_start_us = ggml_time_us();
++    }
++    n_queued_tokens += n_tokens_all;
++
++    output_swaps.clear();
++    embd_batch_idxs.clear();
++
++    bool did_optimize = false;
++
      // handle any pending shifts/copies
-@@ -2759,6 +3996,11 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
+     memory_update(false);
+ 
+@@ -2759,6 +4151,13 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
          }
      }
  
 +    // the mixed MoE layers of the expert cache: two sides of the expert part, the lookups and the count (docs/DECISIONS.md 72)
 +    if (model.hparams.n_expert > 0 && llama_expert_cache_params::enabled()) {
 +        res += model.hparams.n_layer()*(6*model.hparams.n_expert_used_max() + 96);
++        // the stream path: the CPU side in graphs of their own (their tensors and graph objects, docs/DECISIONS.md 75)
++        res += model.hparams.n_layer()*(4*model.hparams.n_expert_used_max() + 160) + 256;
 +    }
 +
      // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
      for (const auto & [seq_id, sampler] : sampling.samplers) {
          res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
-@@ -2922,6 +4164,8 @@ llm_graph_params llama_context::graph_params(
+@@ -2922,6 +4321,8 @@ llm_graph_params llama_context::graph_params(
          /*.mctx        =*/ mctx,
          /*.cross       =*/ &cross,
          /*.moe_cache   =*/ moe_cache.get(),
@@ -10493,7 +11442,7 @@ index ea20062a6..c145801c7 100644
          /*.prec_policy =*/ &model.prec_policy,
          /*.hdmd        =*/ model.hdmd.rot.empty() ? nullptr : &model.hdmd,
          /*.layer_inp_dev =*/ layer_inp_dev,
-@@ -2968,7 +4212,10 @@ ggml_status llama_context::graph_compute(
+@@ -2968,7 +4369,10 @@ ggml_status llama_context::graph_compute(
  
      // set the number of threads for all the backends
      for (const auto & set_n_threads_fn : set_n_threads_fns) {
@@ -10505,24 +11454,15 @@ index ea20062a6..c145801c7 100644
      }
  
      copy_experts.reset();
-@@ -2983,17 +4230,85 @@ ggml_status llama_context::graph_compute(
+@@ -2983,6 +4387,74 @@ ggml_status llama_context::graph_compute(
      return status;
  }
  
--bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data) {
 +bool llama_context::sched_skip_cpu(ggml_cgraph * graph, void * user_data) {
-     auto * lctx = static_cast<llama_context *>(user_data);
--
--    // the slot maps of the MoE cache
--    if (lctx->moe_cache && lctx->moe_cache->copy(backend, src, dst, graph)) {
--        return true;
++    auto * lctx = static_cast<llama_context *>(user_data);
 +    if (!lctx->ecache) {
 +        return false;
-     }
--
--    auto & st = lctx->copy_experts;
--
--    // the ids must be computed before the split starts, so only the first node of the split is considered
++    }
 +    // the CPU side of a mixed MoE layer: its result (ffn_moe_cpu_out-<il>) and the CPU ids of its selections (-1: cached),
 +    // read back by now with the other inputs of the split
 +    ggml_tensor * out = nullptr;
@@ -10586,21 +11526,33 @@ index ea20062a6..c145801c7 100644
 +    return true;
 +}
 +
-+bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data) {
-+    auto * lctx = static_cast<llama_context *>(user_data);
-+
-+    // the slot maps of the MoE cache
-+    if (lctx->moe_cache && lctx->moe_cache->copy(backend, src, dst, graph)) {
-+        return true;
-+    }
-+
-+    auto & st = lctx->copy_experts;
-+
-+    // the ids must be computed before the split starts, so only the first node of the split is considered
-     if (ggml_graph_n_nodes(graph) == 0) {
-         return false;
-     }
-@@ -3038,10 +4353,12 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph, void * user_data) {
+     auto * lctx = static_cast<llama_context *>(user_data);
+ 
+@@ -3012,14 +4484,21 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+ 
+     if (ids != st.ids || (int64_t) st.used.size() != n_expert) {
+         st.ids_data.resize(ggml_nbytes(ids)/sizeof(int32_t));
++        const int64_t t0 = ggml_time_us();
+         ggml_backend_tensor_get_async(backend, ids, st.ids_data.data(), 0, ggml_nbytes(ids));
+         ggml_backend_synchronize(backend);
++        lctx->pp_readbacks++;
++        lctx->pp_readback_us += ggml_time_us() - t0;
+ 
+         st.used.assign(n_expert, false);
+         for (int64_t i1 = 0; i1 < ids->ne[1]; i1++) {
+             for (int64_t i0 = 0; i0 < ids->ne[0]; i0++) {
+                 const int32_t id = st.ids_data[i1*ids->nb[1]/sizeof(int32_t) + i0*ids->nb[0]/sizeof(int32_t)];
+-                GGML_ASSERT(id >= 0 && id < n_expert);
++                // -1: a skipped slot (the cached experts of the prompt's old path are read from the banks)
++                if (id < 0) {
++                    continue;
++                }
++                GGML_ASSERT(id < n_expert);
+                 st.used[id] = true;
+             }
+         }
+@@ -3038,16 +4517,20 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
              last++;
          }
  
@@ -10616,7 +11568,23 @@ index ea20062a6..c145801c7 100644
              if (n == 0) {
                  e++;
                  continue;
-@@ -3079,7 +4396,9 @@ llm_graph_cb llama_context::graph_get_cb() const {
+             }
++            lctx->pp_d2d_bytes += n*expert_size;
+             if (next < e) {
+                 ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
++                lctx->pp_up_bytes += (e - next)*expert_size;
+             }
+             e   += n;
+             next = e;
+@@ -3059,6 +4542,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+         const size_t size    = (last + 1 - next)*expert_size + padding;
+         if (size > 0) {
+             ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
++            lctx->pp_up_bytes += size;
+         }
+ 
+         first = last + 1;
+@@ -3079,7 +4563,9 @@ llm_graph_cb llama_context::graph_get_cb() const {
          // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
          // FIXME: fix in ggml_backend_sched
          const bool full_offload = model.n_gpu_layers() > model.hparams.n_layer_all;
@@ -10627,7 +11595,7 @@ index ea20062a6..c145801c7 100644
              if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
                  const auto & dev_layer = model.dev_layer(il);
                  for (const auto & backend : backends) {
-@@ -3983,17 +5302,24 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
+@@ -3983,17 +5469,24 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
              ret[buft].context += size;
          }
      }
@@ -10654,7 +11622,7 @@ index ea20062a6..c145801c7 100644
          }
      }
      return ret;
-@@ -4273,6 +5599,8 @@ llama_context_params llama_context_default_params() {
+@@ -4273,6 +5766,8 @@ llama_context_params llama_context_default_params() {
          /*.type_k                      =*/ GGML_TYPE_F16,
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
@@ -10663,7 +11631,7 @@ index ea20062a6..c145801c7 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
-@@ -4758,6 +6086,1803 @@ bool llama_memory_can_shift(llama_memory_t mem) {
+@@ -4758,6 +6253,1803 @@ bool llama_memory_can_shift(llama_memory_t mem) {
      return mem->get_can_shift();
  }
  
@@ -12468,7 +13436,7 @@ index ea20062a6..c145801c7 100644
  
  // deprecated
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 39c5619df..eb1eb212d 100644
+index 39c5619df..cd0edd0f7 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -8,6 +8,9 @@
@@ -12498,7 +13466,7 @@ index 39c5619df..eb1eb212d 100644
  
      // ggml_backend_sched realloc callback, counts and traces the graph reallocations of this context
      static void sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph * gf, bool backend_ids_changed, bool graph_size_changed, void * user_data);
-@@ -320,6 +326,20 @@ private:
+@@ -320,6 +326,38 @@ private:
      llama_memory_ptr memory;
      llama_moe_cache_ptr moe_cache;
  
@@ -12507,7 +13475,7 @@ index 39c5619df..eb1eb212d 100644
 +    ggml_backend_t ecache_backend() const;  // the device backend of the cache (the first GPU)
 +    void   ecache_init();
 +    void   ecache_restore();                 // after an unpark (or a move): tables and copy stream again, empty banks
-+    size_t ecache_fit(int64_t room, const char * why); // grow by up to room bytes (the budget), or shrink by -room
++    size_t ecache_fit(int64_t room, const char * why, bool exact = false); // grow by up to room bytes (the budget), or shrink by -room
 +    bool   ecache_below_max() const;         // the cache could take more device memory
 +    void   ecache_static_step();             // without the zones' budget: the cache follows the free device memory
 +    bool   ecache_static_done = false;
@@ -12516,10 +13484,28 @@ index 39c5619df..eb1eb212d 100644
 +    bool   ecache_wall_next   = false;       // the next generated token is timed as a whole (overlapped)
 +    int    ecache_overlap_warned = 0;
 +
++    // the time of a generated token (also without the expert cache, docs/DECISIONS.md 75): the first of a request split by
++    // split (timed), the next as a whole with its op counts; reported at the end of the request
++    bool    tok_timing_next = true;
++    bool    tok_wall_next   = false;
++    bool    tok_have_bd     = false;
++    ggml_backend_sched_breakdown tok_bd = {};
++    int64_t tok_bd_wall_us = 0, tok_wall_us = 0;
++    int     tok_splits = 0, tok_dev_ops = 0, tok_cpu_ops = 0;
++    int64_t tok_ops[3] = { -1, 0, 0 };   // the device's ops, host launches, graph launches in the last wall token (-1: none)
++    void  (*tok_op_counts_fn)(ggml_backend_t, int64_t *) = nullptr;
++    ggml_backend_t tok_op_backend = nullptr;
++    bool    tok_op_checked = false;
++    bool    tok_op_counts(int64_t * out);
++
++    // the prompt's op offload since the last report: bytes uploaded, copied on the device, the readbacks of the ids
++    uint64_t pp_up_bytes = 0, pp_d2d_bytes = 0, pp_readbacks = 0;
++    int64_t  pp_readback_us = 0;
++
      // decode output (2-dimensional array: [n_outputs][n_vocab])
      buffer_view<float> logits = {nullptr, 0};
  
-@@ -379,6 +399,238 @@ private:
+@@ -379,6 +417,246 @@ private:
  
      bool sched_need_reserve = true;
  
@@ -12726,6 +13712,14 @@ index 39c5619df..eb1eb212d 100644
 +    size_t   zones_internal_bytes = 0;  // the backend's own device buffers outside the ggml buffers, booked in the budget
 +    bool     zones_retry_put_back = false; // the compute buffer got smaller: try the flex steps that are off after the reservation
 +
++    // the expert cache in generation (docs/DECISIONS.md 75): the compute buffer reserved for small batches only, its room to
++    // the cache; a large batch books and reserves the large one again (LLAMA_EXPERT_CACHE_GEN_BUFFER=0: always the large one)
++    bool     gen_small        = false;
++    int      gen_small_count  = 0;      // small batches in a row
++    size_t   gen_big_bytes    = 0;      // the device compute buffer of the large reservation
++    void     ecache_compute_mode(uint32_t n_tokens);
++    size_t   zones_device_compute_bytes() const;
++
 +    // the budget never above the measured free device memory minus the margin (the compute pools and buffers, and memory the
 +    // runtime holds back, are not booked); up: also raised to it (after a shrink, when the memory is back); returns the measured free bytes
 +    // rest: the KV is empty at its initial size, the budget is measured again (no check against the booking)
@@ -12760,26 +13754,38 @@ index 39c5619df..eb1eb212d 100644
      bool graph_has_logits = true;
 diff --git a/src/llama-expert-cache.cpp b/src/llama-expert-cache.cpp
 new file mode 100644
-index 000000000..dc4df4066
+index 000000000..25e30e976
 --- /dev/null
 +++ b/src/llama-expert-cache.cpp
-@@ -0,0 +1,1245 @@
+@@ -0,0 +1,1624 @@
 +#include "llama-expert-cache.h"
 +#include "llama-expert-policy.h"
 +
 +#include "llama-impl.h"
 +#include "llama-model.h"
 +
++#include "ggml-alloc.h"
 +#include "ggml-cpp.h"
 +
 +#include <algorithm>
++#include <atomic>
 +#include <cerrno>
 +#include <chrono>
 +#include <cmath>
++#include <condition_variable>
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
++#include <mutex>
 +#include <queue>
++#include <thread>
++
++#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
++#include <immintrin.h>
++#define EC_PAUSE() _mm_pause()
++#else
++#define EC_PAUSE() std::this_thread::yield()
++#endif
 +
 +// docs/DECISIONS.md 72
 +
@@ -12803,6 +13809,9 @@ index 000000000..dc4df4066
 +    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_OVERLAP"))  { p.overlap  = strcmp(v, "0") != 0; }
 +    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_PREFILL"))  { p.prefill  = strcmp(v, "0") != 0; }
 +    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT")) { p.prefill_min_hit = (float) atof(v); }
++    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_EXEC"))     { p.stream   = strcmp(v, "split") != 0; }
++    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_PROMPT_BANKS")) { p.prompt_banks = strcmp(v, "0") != 0; }
++    if (const char * v = ec_env("LLAMA_EXPERT_CACHE_CPU_THREADS"))  { p.cpu_threads  = std::max(0, atoi(v)); }
 +    return p;
 +}
 +
@@ -12899,7 +13908,7 @@ index 000000000..dc4df4066
 +        std::vector<int> pending;     // [n_expert], the slot an expert is being uploaded to, -1 = none
 +
 +        // tables: host mirrors of the device tensors
-+        std::vector<int32_t> h_slot, h_cpu;
++        std::vector<int32_t> h_slot, h_cpu, h_slot_neg, h_id_cached;
 +        std::vector<float>   h_mask;
 +        bool tables_dirty = true;
 +
@@ -12914,6 +13923,7 @@ index 000000000..dc4df4066
 +        uint64_t r_cpu_runs = 0, r_cpu_skips = 0;       // generation: the CPU side computed / skipped (every selection cached)
 +        uint64_t r_pp_sel = 0, r_pp_cpu = 0;            // prompt (the mixed path): selections, those on the CPU
 +        uint64_t r_timed_skips = 0;
++        double   r_helper_us = 0;                       // the stream path: the helper's CPU time
 +        uint64_t t_total = 0, t_hit = 0, t_swaps = 0; // since the start (exit line)
 +
 +        llama_expert_cache_layer g;
@@ -12964,6 +13974,46 @@ index 000000000..dc4df4066
 +    size_t last_logged_bytes = 0;
 +
 +    mutable std::vector<bool> warned;
++
++    // the prompt's ubatches since the last report: tokens on the old path, on the mixed path
++    uint64_t r_pp_old = 0, r_pp_mixed = 0;
++
++    // the stream path (docs/DECISIONS.md 75): one exchange area per cached layer in host memory the device addresses
++    struct xarea {
++        size_t hdr = 0, x = 0, ids = 0, w = 0, res = 0; // offsets: the flags (ready, done, err), then the data
++    };
++    std::vector<xarea> xa;          // by il
++    uint8_t * xbase = nullptr;      // the exchange memory, its first word the epoch
++    size_t    xsize = 0;
++    int64_t   xtok  = 0;            // tokens an area holds
++    void   (*xfree)(void *) = nullptr;
++    std::vector<uint8_t> xown;      // the CPU as the device (test aid): our own memory
++    ggml_backend_buffer_ptr xbuf;   // a CPU buffer over it: the CPU graph's inputs live there
++    bool stream_ok = false;
++    std::string stream_why;
++    uint32_t epoch = 0;
++
++    // the helper thread: computes the CPU side of the stream layers of the current token, layer by layer
++    struct hlayer {
++        int il;
++        ggml_cgraph * gf;
++        const ggml_tensor * out;
++        size_t ready, done, res;
++    };
++    std::thread helper;
++    std::mutex  hmu;
++    std::condition_variable hcv;
++    bool h_quit = false, h_busy = false, h_has_job = false;
++    std::vector<hlayer> h_job;
++    uint32_t h_epoch = 0;
++    ggml_backend_t hcpu = nullptr;
++    void (*hset_threads)(ggml_backend_t, int) = nullptr;
++    int  h_threads = 0;
++    // the helper's counts since the last report (read with the helper idle)
++    std::vector<uint64_t> h_runs, h_skips;
++    std::vector<double>   h_us;
++    uint64_t h_timeouts = 0;
++    bool     h_failed   = false;
 +
 +    // copy_experts lookups: the model tensor or its host instance -> (layer, index)
 +    std::map<const ggml_tensor *, std::pair<int, int>> by_tensor;
@@ -13040,6 +14090,8 @@ index 000000000..dc4df4066
 +            L.expert_slot.assign(L.n_expert, -1);
 +            L.pending.assign(L.n_expert, -1);
 +            L.h_slot.assign(L.n_expert, 0);
++            L.h_slot_neg.assign(L.n_expert, -1);
++            L.h_id_cached.assign(L.n_expert, -1);
 +            L.h_cpu.resize(L.n_expert);
 +            L.h_mask.assign(L.n_expert, 0.0f);
 +            for (int e = 0; e < L.n_expert; ++e) {
@@ -13120,6 +14172,7 @@ index 000000000..dc4df4066
 +    }
 +
 +    ~impl() {
++        stream_stop();
 +        if (!cached_il.empty()) {
 +            save("exit");
 +            uint64_t tot = 0, hit = 0, sw = 0;
@@ -13134,9 +14187,14 @@ index 000000000..dc4df4066
 +            }
 +        }
 +        release_device();
++        if (xfree && xbase) {
++            xfree(xbase);
++        }
++        xbase = nullptr;
 +    }
 +
 +    void release_device() {
++        stream_wait();
 +        if (copy_backend) {
 +            ggml_backend_synchronize(copy_backend);
 +        }
@@ -13150,7 +14208,7 @@ index 000000000..dc4df4066
 +            std::fill(L.pending.begin(), L.pending.end(), -1);
 +            L.g.bank.clear();
 +            L.g.dev.clear();
-+            L.g.slot_of = L.g.mask = L.g.cpu_id = L.g.cnt = L.g.onehot = nullptr;
++            L.g.slot_of = L.g.mask = L.g.cpu_id = L.g.cnt = L.g.onehot = L.g.slot_neg = L.g.id_cached = nullptr;
 +            L.g.k = 0;
 +        }
 +        swaps_pending = false;
@@ -13167,7 +14225,7 @@ index 000000000..dc4df4066
 +    bool restore_tables() {
 +        size_t n = 1;
 +        for (int il : cached_il) {
-+            n += 4 + layers[il].pe.size();
++            n += 6 + layers[il].pe.size();
 +        }
 +        ggml_init_params ip = { n*ggml_tensor_overhead(), nullptr, true };
 +        tctx.reset(ggml_init(ip));
@@ -13180,6 +14238,10 @@ index 000000000..dc4df4066
 +            ggml_format_name(L.g.slot_of, "ecache.slot_of-%d", il);
 +            ggml_format_name(L.g.mask,    "ecache.mask-%d", il);
 +            ggml_format_name(L.g.cpu_id,  "ecache.cpu_id-%d", il);
++            L.g.slot_neg  = ggml_new_tensor_2d(tctx.get(), GGML_TYPE_I32, 1, L.n_expert);
++            L.g.id_cached = ggml_new_tensor_2d(tctx.get(), GGML_TYPE_I32, 1, L.n_expert);
++            ggml_format_name(L.g.slot_neg,  "ecache.slot_neg-%d", il);
++            ggml_format_name(L.g.id_cached, "ecache.id_cached-%d", il);
 +            L.g.cnt = ggml_new_tensor_2d(tctx.get(), GGML_TYPE_F32, 1, L.n_expert);
 +            ggml_format_name(L.g.cnt, "ecache.cnt-%d", il);
 +            L.g.n_expert = L.n_expert;
@@ -13241,6 +14303,7 @@ index 000000000..dc4df4066
 +        }
 +        released = false;
 +        gen++;
++        stream_setup();
 +        return true;
 +    }
 +
@@ -13251,6 +14314,8 @@ index 000000000..dc4df4066
 +            L.h_slot[e] = s >= 0 ? s : 0;
 +            L.h_mask[e] = s >= 0 ? 1.0f : 0.0f;
 +            L.h_cpu[e]  = s >= 0 ? -1 : e;
++            L.h_slot_neg[e]  = s >= 0 ? s : -1;
++            L.h_id_cached[e] = s >= 0 ? e : -1;
 +        }
 +        if (!L.g.slot_of) {
 +            return;
@@ -13259,10 +14324,14 @@ index 000000000..dc4df4066
 +            ggml_backend_tensor_set_async(dev_backend, L.g.slot_of, L.h_slot.data(), 0, ggml_nbytes(L.g.slot_of));
 +            ggml_backend_tensor_set_async(dev_backend, L.g.mask,    L.h_mask.data(), 0, ggml_nbytes(L.g.mask));
 +            ggml_backend_tensor_set_async(dev_backend, L.g.cpu_id,  L.h_cpu.data(),  0, ggml_nbytes(L.g.cpu_id));
++            ggml_backend_tensor_set_async(dev_backend, L.g.slot_neg,  L.h_slot_neg.data(),  0, ggml_nbytes(L.g.slot_neg));
++            ggml_backend_tensor_set_async(dev_backend, L.g.id_cached, L.h_id_cached.data(), 0, ggml_nbytes(L.g.id_cached));
 +        } else {
 +            ggml_backend_tensor_set(L.g.slot_of, L.h_slot.data(), 0, ggml_nbytes(L.g.slot_of));
 +            ggml_backend_tensor_set(L.g.mask,    L.h_mask.data(), 0, ggml_nbytes(L.g.mask));
 +            ggml_backend_tensor_set(L.g.cpu_id,  L.h_cpu.data(),  0, ggml_nbytes(L.g.cpu_id));
++            ggml_backend_tensor_set(L.g.slot_neg,  L.h_slot_neg.data(),  0, ggml_nbytes(L.g.slot_neg));
++            ggml_backend_tensor_set(L.g.id_cached, L.h_id_cached.data(), 0, ggml_nbytes(L.g.id_cached));
 +        }
 +        L.tables_dirty = false;
 +    }
@@ -13529,6 +14598,243 @@ index 000000000..dc4df4066
 +        }
 +    }
 +
++    // the stream path (docs/DECISIONS.md 75): the device runs the exchange ops; the exchange memory once (host memory, it
++    // stays across a park and a move: pinned portable, or ours with the CPU as the device)
++    void stream_setup() {
++        stream_ok = false;
++        if (!params.stream) {
++            stream_why = "LLAMA_EXPERT_CACHE_EXEC=split";
++            return;
++        }
++        if (cached_il.empty()) {
++            return;
++        }
++        {
++            ggml_init_params ip = { 8*ggml_tensor_overhead(), nullptr, true };
++            ggml_context_ptr c(ggml_init(ip));
++            ggml_tensor * a = ggml_new_tensor_1d(c.get(), GGML_TYPE_F32, 4);
++            ggml_tensor * w = ggml_new_tensor_1d(c.get(), GGML_TYPE_F32, 1);
++            ggml_host_xchg x = {};
++            ggml_tensor * s = ggml_host_send(c.get(), a, nullptr, nullptr, w, &x);
++            ggml_tensor * r = ggml_host_recv(c.get(), s, nullptr, 4, 1, &x);
++            if (!ggml_backend_supports_op(dev_backend, s) || !ggml_backend_supports_op(dev_backend, r)) {
++                stream_why = std::string(ggml_backend_dev_name(dev)) + " has no host exchange ops";
++                return;
++            }
++        }
++        const auto & hp = model.hparams;
++        const int64_t n_embd = hp.n_embd;
++        const int64_t n_used = hp.n_expert_used_max();
++        if (!xbase) {
++            xtok = llama_expert_cache::max_batch();
++            size_t off = 256; // the epoch first
++            xa.assign(layers.size(), {});
++            auto take = [&](size_t n) { const size_t o = off; off += GGML_PAD(n, 256); return o; };
++            for (int il : cached_il) {
++                xarea & a = xa[il];
++                a.hdr = take(64);
++                a.x   = take(n_embd*xtok*sizeof(float));
++                a.ids = take(n_used*xtok*sizeof(int32_t));
++                a.w   = take(n_used*xtok*sizeof(float));
++                a.res = take(n_embd*xtok*sizeof(float));
++            }
++            xsize = off;
++            if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++                xown.assign(xsize + 4096, 0);
++                xbase = (uint8_t *) GGML_PAD((uintptr_t) xown.data(), 4096);
++            } else {
++                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++                auto * alloc_fn = (void * (*)(ggml_backend_dev_t, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_host_xchg_alloc");
++                auto * free_fn  = (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_host_xchg_free");
++                xbase = alloc_fn && free_fn ? (uint8_t *) alloc_fn(dev, xsize) : nullptr;
++                xfree = free_fn;
++                if (!xbase) {
++                    stream_why = std::string(ggml_backend_dev_name(dev)) + " gives no exchange memory";
++                    return;
++                }
++            }
++            memset(xbase, 0, xsize);
++            xbuf.reset(ggml_backend_cpu_buffer_from_ptr(xbase, xsize));
++            h_runs.assign(layers.size(), 0);
++            h_skips.assign(layers.size(), 0);
++            h_us.assign(layers.size(), 0.0);
++        }
++        for (int il : cached_il) {
++            const xarea & a = xa[il];
++            ggml_host_xchg & s = layers[il].g.xsend;
++            ggml_host_xchg & r = layers[il].g.xrecv;
++            s = {};
++            r = {};
++            s.base   = r.base  = xbase;
++            s.epoch  = r.epoch = (const uint32_t *) xbase;
++            s.off[0] = (int32_t) a.x;
++            s.off[1] = (int32_t) a.ids;
++            s.off[2] = (int32_t) a.w;
++            s.flag   = (int32_t) a.hdr;
++            r.off[0] = (int32_t) a.res;
++            r.flag   = (int32_t) a.hdr + 4;
++            s.err    = r.err = (int32_t) a.hdr + 8;
++            layers[il].g.x_embd = n_embd;
++            layers[il].g.x_used = n_used;
++        }
++        stream_ok = true;
++        stream_why.clear();
++    }
++
++    void stream_stop() {
++        if (helper.joinable()) {
++            {
++                std::lock_guard<std::mutex> lk(hmu);
++                h_quit = true;
++            }
++            hcv.notify_all();
++            helper.join();
++        }
++        if (hcpu) {
++            ggml_backend_free(hcpu);
++            hcpu = nullptr;
++        }
++    }
++
++    void stream_wait() {
++        if (!helper.joinable()) {
++            return;
++        }
++        std::unique_lock<std::mutex> lk(hmu);
++        hcv.wait(lk, [&] { return !h_busy; });
++    }
++
++    // the helper: for each stream layer of the token in order, wait for the device's inputs (the ready flag of this number),
++    // compute the layer's CPU nodes when a selection is not cached, write the result and the done flag
++    void helper_main() {
++        for (;;) {
++            std::vector<hlayer> job;
++            uint32_t ep = 0;
++            {
++                std::unique_lock<std::mutex> lk(hmu);
++                hcv.wait(lk, [&] { return h_quit || h_has_job; });
++                if (h_quit) {
++                    return;
++                }
++                job.swap(h_job);
++                ep = h_epoch;
++                h_has_job = false;
++            }
++            bool timeout = false;
++            for (hlayer & l : job) {
++                const volatile uint32_t * rf = (const volatile uint32_t *) (xbase + l.ready);
++                uint32_t v = 0;
++                const int64_t t0 = ggml_time_us();
++                for (uint64_t n = 1; ; ++n) {
++                    v = *rf;
++                    if ((v >> 1) == ep) {
++                        break;
++                    }
++                    if ((n & 255) == 0) {
++                        if (n > (1u << 16)) {
++                            std::this_thread::yield();
++                        }
++                        if (ggml_time_us() - t0 > 30000000) {
++                            timeout = true;
++                            break;
++                        }
++                    }
++                    EC_PAUSE();
++                }
++                if (timeout) {
++                    break;
++                }
++                std::atomic_thread_fence(std::memory_order_acquire);
++                if (v & 1) {
++                    const int64_t t1 = ggml_time_us();
++                    ggml_backend_graph_compute(hcpu, l.gf);
++                    memcpy(xbase + l.res, l.out->data, ggml_nbytes(l.out));
++                    std::atomic_thread_fence(std::memory_order_release);
++                    *(volatile uint32_t *) (xbase + l.done) = ep;
++                    h_runs[l.il]++;
++                    h_us[l.il] += (double) (ggml_time_us() - t1);
++                } else {
++                    h_skips[l.il]++;
++                }
++            }
++            {
++                std::lock_guard<std::mutex> lk(hmu);
++                h_timeouts += timeout;
++                h_busy = false;
++            }
++            hcv.notify_all();
++        }
++    }
++
++    void stream_begin(llama_ec_stream_graph & sg, int n_threads) {
++        if (sg.layers.empty() || !xbase) {
++            return;
++        }
++        stream_wait();
++        // a wait of the device that timed out (its layer's CPU side was zero), or the helper's: the split path from the next
++        // graph on
++        int n_err = 0;
++        for (int il : cached_il) {
++            volatile uint32_t * err = (volatile uint32_t *) (xbase + xa[il].hdr + 8);
++            if (*err) {
++                n_err++;
++                *err = 0;
++            }
++        }
++        if ((n_err > 0 || h_timeouts > 0) && !h_failed) {
++            h_failed = true;
++            gen++;
++            LLAMA_LOG_ERROR("%s: expert cache: the stream path failed (%d device waits and %llu helper waits timed out): the split path "
++                "from now on; the tokens computed meanwhile lack the CPU part of their MoE layers\n", __func__, n_err,
++                (unsigned long long) h_timeouts);
++        }
++        if (!sg.alloc) {
++            for (const llama_ec_stream_layer & l : sg.layers) {
++                const xarea & a = xa[l.il];
++                GGML_ASSERT(ggml_backend_tensor_alloc(xbuf.get(), l.x,   xbase + a.x)   == GGML_STATUS_SUCCESS);
++                GGML_ASSERT(ggml_backend_tensor_alloc(xbuf.get(), l.ids, xbase + a.ids) == GGML_STATUS_SUCCESS);
++                GGML_ASSERT(ggml_backend_tensor_alloc(xbuf.get(), l.w,   xbase + a.w)   == GGML_STATUS_SUCCESS);
++            }
++            ggml_gallocr_t ga = ggml_gallocr_new(ggml_backend_cpu_buffer_type());
++            if (!ga || !ggml_gallocr_alloc_graph(ga, sg.gf)) {
++                GGML_ABORT("expert cache: allocating the CPU side of the stream path failed");
++            }
++            sg.alloc = std::shared_ptr<void>(ga, [](void * p) { ggml_gallocr_free((ggml_gallocr_t) p); });
++        }
++        if (!hcpu) {
++            ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
++            hcpu = cpu ? ggml_backend_dev_init(cpu, nullptr) : nullptr;
++            GGML_ASSERT(hcpu && "expert cache: no CPU backend for the helper");
++            hset_threads = (void (*)(ggml_backend_t, int)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(cpu), "ggml_backend_set_n_threads");
++        }
++        const int nt = params.cpu_threads > 0 ? params.cpu_threads : std::max(1, n_threads);
++        if (nt != h_threads && hset_threads) {
++            hset_threads(hcpu, nt);
++            h_threads = nt;
++        }
++        if (!helper.joinable()) {
++            helper = std::thread([this] { helper_main(); });
++        }
++        epoch = epoch % 0x7fffffffu + 1;
++        std::atomic_thread_fence(std::memory_order_release);
++        *(volatile uint32_t *) xbase = epoch;
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++        std::vector<hlayer> job;
++        job.reserve(sg.layers.size());
++        for (const llama_ec_stream_layer & l : sg.layers) {
++            const xarea & a = xa[l.il];
++            job.push_back({ l.il, l.gf, l.out, a.hdr, a.hdr + 4, a.res });
++        }
++        {
++            std::lock_guard<std::mutex> lk(hmu);
++            h_job.swap(job);
++            h_epoch   = epoch;
++            h_has_job = true;
++            h_busy    = true;
++        }
++        hcv.notify_all();
++    }
++
 +    // the counters' expected hit share (the cached experts' part of all), and the prompt's mixed path by it
 +    bool update_prefill() {
 +        double hit = 0, all = 0;
@@ -13770,6 +15076,36 @@ index 000000000..dc4df4066
 +    return &pimpl->layers[il].g;
 +}
 +
++const llama_expert_cache_layer * llama_expert_cache::prompt_layer(int il, int64_t n_tokens) const {
++    const auto & P = *pimpl;
++    if (P.released || !P.params.prompt_banks || il < 0 || il >= (int) P.layers.size() || !P.layers[il].ok ||
++            P.layers[il].k == 0 || n_tokens <= max_batch() || P.prefill_on) {
++        return nullptr;
++    }
++    return &P.layers[il].g;
++}
++
++bool llama_expert_cache::stream(int64_t n_tokens) const {
++    const auto & P = *pimpl;
++    return P.stream_ok && !P.h_failed && !P.released && n_tokens > 0 && n_tokens <= P.xtok && n_tokens <= max_batch();
++}
++
++const char * llama_expert_cache::stream_off() const {
++    const auto & P = *pimpl;
++    if (P.stream_ok && !P.h_failed) {
++        return "";
++    }
++    return P.h_failed ? "it failed (a wait timed out)" : P.stream_why.c_str();
++}
++
++void llama_expert_cache::stream_begin(llama_ec_stream_graph & sg, int n_threads) {
++    pimpl->stream_begin(sg, n_threads);
++}
++
++void llama_expert_cache::stream_wait() {
++    pimpl->stream_wait();
++}
++
 +uint64_t llama_expert_cache::generation() const { return pimpl->gen; }
 +size_t llama_expert_cache::bytes() const { return pimpl->bytes(); }
 +size_t llama_expert_cache::max_bytes() const { return pimpl->max_bytes(); }
@@ -13838,7 +15174,12 @@ index 000000000..dc4df4066
 +bool llama_expert_cache::released() const { return pimpl->released; }
 +
 +bool llama_expert_cache::after_ubatch(int64_t n_tokens, bool generation) {
-+    if (!generation || pimpl->cached_il.empty()) {
++    if (pimpl->cached_il.empty()) {
++        return false;
++    }
++    if (!generation) {
++        // the prompt: its large batches on the old path unless the mixed path takes them, the small ones (its tail) mixed
++        (n_tokens > max_batch() && !pimpl->prefill_on ? pimpl->r_pp_old : pimpl->r_pp_mixed) += n_tokens;
 +        return false;
 +    }
 +    pimpl->win_tokens += n_tokens;
@@ -13942,18 +15283,31 @@ index 000000000..dc4df4066
 +
 +void llama_expert_cache::report(int slot, int task) {
 +    auto & P = *pimpl;
-+    if (P.cached_il.empty() || P.r_tokens == 0) {
++    if (P.cached_il.empty() || (P.r_tokens == 0 && P.r_pp_old == 0 && P.r_pp_mixed == 0)) {
 +        return;
 +    }
 +    P.read_counts(); // the window still open
++    // the helper's counts (the stream path), with the helper idle
++    P.stream_wait();
++    for (int il : P.cached_il) {
++        if ((size_t) il < P.h_runs.size()) {
++            auto & L = P.layers[il];
++            L.r_cpu_runs  += P.h_runs[il];
++            L.r_cpu_skips += P.h_skips[il];
++            L.r_helper_us += P.h_us[il];
++            P.h_runs[il] = P.h_skips[il] = 0;
++            P.h_us[il] = 0.0;
++        }
++    }
 +    uint64_t tot = 0, hit = 0, sw = 0, swb = 0, runs = 0, skips = 0, pp_sel = 0, pp_cpu = 0;
++    double helper_us = 0;
 +    double cpu = 0, gpu = 0, cpy = 0;
 +    uint64_t timed = 0;
 +    for (int il : P.cached_il) {
 +        auto & L = P.layers[il];
 +        const uint64_t lt = L.r_total + L.win_total, lh = L.r_hit + L.win_hit;
 +        tot += lt; hit += lh; sw += L.r_swaps; swb += L.r_swap_bytes;
-+        runs += L.r_cpu_runs; skips += L.r_cpu_skips; pp_sel += L.r_pp_sel; pp_cpu += L.r_pp_cpu;
++        runs += L.r_cpu_runs; skips += L.r_cpu_skips; pp_sel += L.r_pp_sel; pp_cpu += L.r_pp_cpu; helper_us += L.r_helper_us;
 +        if (L.r_timed > 0) {
 +            cpu += L.r_cpu_us / L.r_timed; gpu += L.r_gpu_us / L.r_timed; cpy += L.r_copy_us / L.r_timed;
 +            timed = std::max(timed, L.r_timed);
@@ -13967,16 +15321,34 @@ index 000000000..dc4df4066
 +        L.r_total = L.r_hit = L.r_swaps = L.r_swap_bytes = L.r_timed = L.r_timed_skips = 0;
 +        L.r_cpu_us = L.r_gpu_us = L.r_copy_us = 0;
 +        L.r_cpu_runs = L.r_cpu_skips = L.r_pp_sel = L.r_pp_cpu = 0;
++        L.r_helper_us = 0;
 +        L.t_total += L.win_total; L.t_hit += L.win_hit;
 +        L.win_total = L.win_hit = 0; // the open window's counts stay in win_sel for its decay, its hit share is reported here
 +    }
++    // the prompt: the tokens of its large batches on the old path (op offload) and of the batches on the mixed path
++    std::string pp;
++    if (P.r_pp_old > 0) {
++        pp = format("%llu tokens on the old path (op offload; %s)", (unsigned long long) P.r_pp_old,
++            P.params.prompt_banks ? "the cached experts read from the banks, the others uploaded" : "the cached experts copied into the upload");
++    }
++    if (P.r_pp_mixed > 0) {
++        pp += format("%s%llu tokens on the mixed path (%s)%s", pp.empty() ? "" : ", ", (unsigned long long) P.r_pp_mixed,
++            P.prefill_on ? "the expected hit" : "batches of up to 31 tokens",
++            pp_sel ? format(", hit %.1f%% of %llu selections", 100.0*(pp_sel - pp_cpu)/pp_sel, (unsigned long long) pp_sel).c_str() : "");
++    }
++    if (pp.empty()) {
++        pp = "none";
++    }
++    const bool stream = P.stream_ok && !P.h_failed;
 +    LLAMA_LOG_INFO("expert_cache: slot %d, task %d: summary: %llu tokens in %llu windows, hit %.1f%% of %llu selections, %llu swaps (%.1f MiB), "
-+        "cache %.0f MiB; the CPU side skipped in %.1f%% of the mixed layer tokens (%llu of %llu); prompt: %s\n", slot, task,
++        "cache %.0f MiB; generation on the %s path%s, the CPU side skipped in %.1f%% of the mixed layer tokens (%llu of %llu)%s; prompt: %s "
++        "(the mixed path above an expected hit of %.0f%%: %s, now %.1f%%)\n", slot, task,
 +        (unsigned long long) P.r_tokens, (unsigned long long) P.r_windows, tot ? 100.0*hit/tot : 0.0, (unsigned long long) tot,
-+        (unsigned long long) sw, swb / 1048576.0, P.bytes() / 1048576.0, runs + skips ? 100.0*skips/(runs + skips) : 0.0,
-+        (unsigned long long) skips, (unsigned long long) (runs + skips),
-+        pp_sel ? format("the mixed path, hit %.1f%% of %llu selections", 100.0*(pp_sel - pp_cpu)/pp_sel, (unsigned long long) pp_sel).c_str() :
-+            (P.prefill_on ? "the mixed path" : format("the old path (expected hit %.1f%%)", 100.0*P.exp_hit).c_str()));
++        (unsigned long long) sw, swb / 1048576.0, P.bytes() / 1048576.0, stream ? "stream" : "split",
++        stream ? "" : format(" (%s)", P.h_failed ? "the stream path failed" : P.stream_why.c_str()).c_str(),
++        runs + skips ? 100.0*skips/(runs + skips) : 0.0, (unsigned long long) skips, (unsigned long long) (runs + skips),
++        helper_us > 0 && P.r_tokens > 0 ? format(", the helper %.2f ms per token on the CPU", helper_us / 1000.0 / P.r_tokens).c_str() : "",
++        pp.c_str(), 100.0*P.params.prefill_min_hit, P.params.prefill ? "on" : "off (LLAMA_EXPERT_CACHE_PREFILL)", 100.0*P.exp_hit);
 +    if (timed) {
 +        // the timed token (each split on its own, synchronously): where its time goes
 +        const auto & bd = P.bd;
@@ -13992,6 +15364,7 @@ index 000000000..dc4df4066
 +            P.g_pairs, P.tok_wall_us / 1000.0);
 +    }
 +    P.r_tokens = P.r_windows = 0;
++    P.r_pp_old = P.r_pp_mixed = 0;
 +    P.timing_next = true; // the first generated token of the next request
 +    P.pair_cpu_us = P.pair_dev_us = P.pair_copy_us = 0;
 +}
@@ -14011,10 +15384,10 @@ index 000000000..dc4df4066
 +}
 diff --git a/src/llama-expert-cache.h b/src/llama-expert-cache.h
 new file mode 100644
-index 000000000..5cbb532b3
+index 000000000..b09641c1a
 --- /dev/null
 +++ b/src/llama-expert-cache.h
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,199 @@
 +#pragma once
 +
 +// Expert cache (docs/DECISIONS.md 72): the expert weights of the MoE layers stay in host memory (repacked for the CPU, and
@@ -14046,8 +15419,13 @@ index 000000000..5cbb532b3
 +    size_t      step_bytes = (size_t) 256 << 20; // LLAMA_EXPERT_CACHE_STEP_MIB: a resize grows only by this much or more, a shrink frees at least this much
 +    int         log_every = 1;     // LLAMA_EXPERT_CACHE_LOG: a window line every N windows (0 = none)
 +    bool        overlap   = true;  // LLAMA_EXPERT_CACHE_OVERLAP: the device side in a split of its own, queued before the CPU side
-+    bool        prefill   = true;  // LLAMA_EXPERT_CACHE_PREFILL: large batches take the mixed path too ...
++    bool        prefill   = false; // LLAMA_EXPERT_CACHE_PREFILL: large batches take the mixed path too ...
 +    float       prefill_min_hit = 0.8f; // LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT: ... when the counters' expected hit share is this or more
++    bool        stream    = true;  // LLAMA_EXPERT_CACHE_EXEC: stream (the device runs the token in its queue, a host thread
++                                   // computes the CPU side and the device waits for it in memory) or split (the scheduler's splits)
++    bool        prompt_banks = true; // LLAMA_EXPERT_CACHE_PROMPT_BANKS: the old path of the prompt reads the cached experts from
++                                     // the banks and uploads the others only (0: copies the cached ones into the upload)
++    int         cpu_threads = 0;   // LLAMA_EXPERT_CACHE_CPU_THREADS: the threads of the CPU side in generation (0: the context's)
 +
 +    static llama_expert_cache_params from_env();
 +    // LLAMA_EXPERT_CACHE: on unless "0" (the old whole-layer placement)
@@ -14064,6 +15442,15 @@ index 000000000..5cbb532b3
 +    ggml_tensor * slot_of = nullptr; // I32 [1, n_expert]
 +    ggml_tensor * mask    = nullptr; // F32 [1, n_expert]
 +    ggml_tensor * cpu_id  = nullptr; // I32 [1, n_expert]
++    // the prompt's old path: the slot of a cached expert, -1 for the others; the expert id of a cached expert, -1 for the
++    // others (its biases)
++    ggml_tensor * slot_neg  = nullptr; // I32 [1, n_expert]
++    ggml_tensor * id_cached = nullptr; // I32 [1, n_expert]
++
++    // the stream path (generation): the layer's exchange with the cache's helper thread (send, receive)
++    ggml_host_xchg xsend = {};
++    ggml_host_xchg xrecv = {};
++    int64_t x_embd = 0, x_used = 0; // what an exchange area holds per token (0: no exchange)
 +
 +    // device banks of the cached experts, by model tensor (gate, up, down, gate_up), [ne0, ne1, k]
 +    std::map<const ggml_tensor *, ggml_tensor *> bank;
@@ -14079,6 +15466,8 @@ index 000000000..5cbb532b3
 +    ggml_backend_t backend = nullptr; // the device side
 +};
 +
++struct llama_ec_stream_graph;
++
 +class llama_expert_cache {
 +public:
 +    // dev_backend: the device backend the non-expert part runs on; model_id: the trace model id (statistics file name)
@@ -14091,6 +15480,20 @@ index 000000000..5cbb532b3
 +
 +    // the layer's mixed-path data for an ubatch of n_tokens, nullptr if the layer runs the old way
 +    const llama_expert_cache_layer * graph_layer(int il, int64_t n_tokens) const;
++
++    // the layer's banks for the prompt's old path (a large batch: the cached experts read from the banks, the others uploaded),
++    // nullptr if none (no cached expert, LLAMA_EXPERT_CACHE_PROMPT_BANKS=0, or the mixed path takes the batch)
++    const llama_expert_cache_layer * prompt_layer(int il, int64_t n_tokens) const;
++
++    // the stream path takes an ubatch of n_tokens (generation): the device runs the CPU side's exchange
++    bool stream(int64_t n_tokens) const;
++    // why the stream path is off ("" when on)
++    const char * stream_off() const;
++    // before the compute of a graph with stream layers: the helper's previous token done, the CPU graph allocated, the next
++    // number, the helper started; n_threads: the context's threads
++    void stream_begin(llama_ec_stream_graph & sg, int n_threads);
++    // wait until the helper is idle (before a graph is rebuilt, a sync)
++    void stream_wait();
 +
 +    // a layer the graph runs the old way although it is cached: the reason, once per layer
 +    void warn_once(int il, const char * why) const;
@@ -14163,6 +15566,27 @@ index 000000000..5cbb532b3
 +};
 +
 +using llama_expert_cache_ptr = std::unique_ptr<llama_expert_cache>;
++
++// the stream path (docs/DECISIONS.md 75): the CPU side of the mixed layers, built with the graph into a graph of its own (in
++// the graph's context); the cache's helper thread computes a layer's nodes when the device has written its inputs
++#define LLAMA_EC_STREAM_NODES 256 // the nodes of a layer's CPU side at most
++struct llama_ec_stream_layer {
++    int il = -1;
++    ggml_cgraph * gf = nullptr; // its CPU nodes
++    ggml_tensor * x = nullptr, * ids = nullptr, * w = nullptr, * out = nullptr;
++};
++
++struct llama_ec_stream_graph {
++    ggml_cgraph * gf = nullptr; // the CPU nodes of every stream layer (their allocation)
++    std::vector<llama_ec_stream_layer> layers;
++    std::shared_ptr<void> alloc; // the CPU allocation of its nodes (made by the cache before the first compute)
++
++    void clear() {
++        gf = nullptr;
++        layers.clear();
++        alloc.reset();
++    }
++};
 diff --git a/src/llama-expert-policy.h b/src/llama-expert-policy.h
 new file mode 100644
 index 000000000..3d86def37
@@ -14419,7 +15843,7 @@ index b55c0c357..4b24d98b6 100644
  LLAMA_API struct ggml_cgraph * llama_graph_reserve(
          struct llama_context * ctx,
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index b99370e2d..ea2ac0c4b 100644
+index b99370e2d..1a797b0bc 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -3,6 +3,7 @@
@@ -14430,7 +15854,15 @@ index b99370e2d..ea2ac0c4b 100644
  #include "llama-batch.h"
  #include "llama-cparams.h"
  #include "llama-sampler.h"
-@@ -1582,6 +1583,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
+@@ -1422,6 +1423,7 @@ void llm_graph_result::reset() {
+     inputs.clear();
+     fused_nodes.clear();
+     hdmd_inputs.clear();
++    ec_stream.clear();
+ 
+     buf_compute_meta.resize(ggml_tensor_overhead()*max_nodes + ggml_graph_overhead_custom(max_nodes, false));
+ 
+@@ -1582,6 +1584,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
      mctx             (params.mctx),
      cross            (params.cross),
      moe_cache        (params.moe_cache),
@@ -14438,7 +15870,7 @@ index b99370e2d..ea2ac0c4b 100644
      prec_policy      (params.prec_policy),
      hdmd             (params.hdmd),
      layer_inp_dev    (params.layer_inp_dev),
-@@ -2413,224 +2415,377 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2413,224 +2416,481 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      // the experts of host-resident layers may be read from the MoE cache
      ggml_tensor * slots = build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, il);
  
@@ -14456,16 +15888,23 @@ index b99370e2d..ea2ac0c4b 100644
 +            ggml_tensor * wu, ggml_tensor * wg, ggml_tensor * wgu, ggml_tensor * wd,
 +            ggml_tensor * bu, ggml_tensor * bg, ggml_tensor * bgu, ggml_tensor * bd,
 +            ggml_tensor * ids_mm, ggml_tensor * ids_b, ggml_tensor * mm_slots, ggml_tensor * w_moe, const char * pfx,
-+            bool flat = false) -> ggml_tensor * {
++            bool flat = false, bool skips = false) -> ggml_tensor * {
 +        auto cbn = [&](ggml_tensor * t, const char * n) {
 +            cb(t, (std::string(pfx) + n).c_str(), il);
 +        };
++        // the graph the nodes go to (the stream path builds the CPU side into a graph of its own)
++        ggml_cgraph * g = gf_side ? gf_side : gf;
 +        // flat (the device side of the mixed path): every (token, position) pair a row of its own with one expert, so no
 +        // token reads a slot twice (the uncached selections share a slot; a duplicate id per token is undefined for the
 +        // CUDA/HIP MMQ, [TAG_MUL_MAT_ID_DUPLICATE_ID]); the result back to [n_out, n_expert_used, n_tokens]
 +        auto mm_id = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * w_s) -> ggml_tensor * {
 +            if (!flat) {
-+                return build_lora_mm_id(w, x, ids_mm, w_s, mm_slots);
++                ggml_tensor * r = build_lora_mm_id(w, x, ids_mm, w_s, mm_slots);
++                // ids with -1 (the prompt's two halves of a cached layer): the backends that skip a -1 only when told
++                if (skips && r->op == GGML_OP_MUL_MAT_ID) {
++                    ggml_mul_mat_id_set_skips(r);
++                }
++                return r;
 +            }
 +            const int64_t n_used = ids_mm->ne[0];
 +            if (x->ne[1] != n_used) {
@@ -14581,9 +16020,9 @@ index b99370e2d..ea2ac0c4b 100644
 +            }
          }
 -    }
--
--    const bool has_gate = gate_exps || gate_up_exps;
  
+-    const bool has_gate = gate_exps || gate_up_exps;
+-
 -    switch (type_op) {
 -        case LLM_FFN_SILU:
 -            if (gate_exps) {
@@ -14817,18 +16256,17 @@ index b99370e2d..ea2ac0c4b 100644
 -        experts = ggml_rms_norm(ctx0, experts, post_exp_norm_eps);
 -        cb(experts, "ffn_moe_post_exp_norm", il);
 -    }
-+        ggml_build_forward_expand(gf, experts);
++        ggml_build_forward_expand(g, experts);
  
 -    if (!weight_before_ffn) {
 -        experts = ggml_mul(ctx0, experts, weights);
 -        cb(experts, "ffn_moe_weighted", il);
 -    }
 +        ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
- 
--    ggml_build_forward_expand(gf, experts);
++
 +        assert(n_expert_used > 0);
  
--    ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
+-    ggml_build_forward_expand(gf, experts);
 +        // order the views before the adds
 +        // Use per-layer n_expert_used to bound the graph even during warmup (avoids
 +        // the large-add-nodes issue for uniform arches; for Puzzle the per-layer
@@ -14837,9 +16275,13 @@ index b99370e2d..ea2ac0c4b 100644
 +        for (uint32_t i = 0; i < n_expert_used_il; ++i) {
 +            cur_experts[i] = ggml_view_2d(ctx0, experts, n_embd, n_tokens, experts->nb[2], i*experts->nb[1]);
  
--    assert(n_expert_used > 0);
-+            ggml_build_forward_expand(gf, cur_experts[i]);
+-    ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
++            ggml_build_forward_expand(g, cur_experts[i]);
 +        }
+ 
+-    assert(n_expert_used > 0);
++        // aggregate experts
++        ggml_tensor * moe_out = cur_experts[0];
  
 -    // order the views before the adds
 -    // Use per-layer n_expert_used to bound the graph even during warmup (avoids
@@ -14848,40 +16290,94 @@ index b99370e2d..ea2ac0c4b 100644
 -    const uint32_t n_expert_used_il = hparams.n_expert_used(il);
 -    for (uint32_t i = 0; i < n_expert_used_il; ++i) {
 -        cur_experts[i] = ggml_view_2d(ctx0, experts, n_embd, n_tokens, experts->nb[2], i*experts->nb[1]);
-+        // aggregate experts
-+        ggml_tensor * moe_out = cur_experts[0];
- 
--        ggml_build_forward_expand(gf, cur_experts[i]);
--    }
 +        for (uint32_t i = 1; i < n_expert_used_il; ++i) {
 +            moe_out = ggml_add(ctx0, moe_out, cur_experts[i]);
  
--    // aggregate experts
--    ggml_tensor * moe_out = cur_experts[0];
-+            ggml_build_forward_expand(gf, moe_out);
+-        ggml_build_forward_expand(gf, cur_experts[i]);
+-    }
++            ggml_build_forward_expand(g, moe_out);
 +        }
  
--    for (uint32_t i = 1; i < n_expert_used_il; ++i) {
--        moe_out = ggml_add(ctx0, moe_out, cur_experts[i]);
+-    // aggregate experts
+-    ggml_tensor * moe_out = cur_experts[0];
 +        if (n_expert_used_il == 1) {
 +            // avoid returning a non-contiguous tensor
 +            moe_out = ggml_cont(ctx0, moe_out);
 +        }
  
--        ggml_build_forward_expand(gf, moe_out);
--    }
+-    for (uint32_t i = 1; i < n_expert_used_il; ++i) {
+-        moe_out = ggml_add(ctx0, moe_out, cur_experts[i]);
 +        return moe_out;
 +    };
-+
+ 
+-        ggml_build_forward_expand(gf, moe_out);
+-    }
 +    cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
 +
 +    const llama_expert_cache_layer * ec = slots == nullptr ? build_moe_ecache_layer(il, n_tokens,
 +        { up_exps, gate_exps, gate_up_exps, down_exps }) : nullptr;
++    // the prompt's old path of a cached layer: the cached experts from the banks (docs/DECISIONS.md 75)
++    const llama_expert_cache_layer * ecp = slots == nullptr && ec == nullptr ? build_moe_ecache_layer(il, n_tokens,
++        { up_exps, gate_exps, gate_up_exps, down_exps }, true) : nullptr;
 +
++    auto pick = [](const std::map<const ggml_tensor *, ggml_tensor *> & m, ggml_tensor * t) -> ggml_tensor * {
++        if (t == nullptr) {
++            return nullptr;
++        }
++        const auto it = m.find(t);
++        return it != m.end() ? it->second : t;
++    };
+ 
+-    if (n_expert_used_il == 1) {
+-        // avoid returning a non-contiguous tensor
+-        moe_out = ggml_cont(ctx0, moe_out);
 +    ggml_tensor * moe_out = nullptr;
-+    if (ec == nullptr) {
++    if (ec == nullptr && ecp == nullptr) {
 +        moe_out = experts_sum(cur, up_exps, gate_exps, gate_up_exps, down_exps, up_exps_b, gate_exps_b, gate_up_exps_b, down_exps_b,
 +            selected_experts, selected_experts, slots, weights, "ffn_moe_");
++    } else if (ecp != nullptr) {
++        // the prompt's old path of a cached layer (docs/DECISIONS.md 75): the cached experts read from the banks, the others
++        // by the op offload of the model's weights, whose ids are -1 for the cached ones (only the others are uploaded, no
++        // copy on the device); each selection is computed once, the -1 rows of either sum are zero
++        const int64_t n_used = selected_experts->ne[0];
++        const bool    all    = ecp->k >= ecp->n_expert;
++        ggml_tensor * ids    = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(ctx0, selected_experts);
++        ggml_tensor * ids_1d = ggml_reshape_1d(ctx0, ids, n_used*n_tokens);
++        ggml_tensor * ids_bank = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, all ? ecp->slot_of : ecp->slot_neg, ids_1d), n_used, n_tokens);
++        ggml_tensor * ids_bias = all ? ids : ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ecp->id_cached, ids_1d), n_used, n_tokens);
++        cb(ids_bank, "ffn_moe_ids_bank", il);
++        ggml_tensor * ids_unc = nullptr;
++        if (!all) {
++            ids_unc = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, ecp->cpu_id, ids_1d), n_used, n_tokens);
++            cb(ids_unc, "ffn_moe_ids_unc", il);
++        }
++        for (ggml_tensor * t : { ids_bank, ids_bias, ids_unc }) {
++            if (t) {
++                ggml_build_forward_expand(gf, t);
++            }
++        }
++        ggml_tensor * out_bank = experts_sum(cur,
++            pick(ecp->bank, up_exps), pick(ecp->bank, gate_exps), pick(ecp->bank, gate_up_exps), pick(ecp->bank, down_exps),
++            pick(ecp->dev, up_exps_b), pick(ecp->dev, gate_exps_b), pick(ecp->dev, gate_up_exps_b), pick(ecp->dev, down_exps_b),
++            ids_bank, ids_bias, nullptr, weights, "ffn_moe_bank_", false, !all);
++        ggml_build_forward_expand(gf, out_bank);
++        if (all) {
++            moe_out = out_bank;
++        } else {
++            const int n_unc0 = ggml_graph_n_nodes(gf);
++            ggml_tensor * out_unc = experts_sum(cur, up_exps, gate_exps, gate_up_exps, down_exps, up_exps_b, gate_exps_b, gate_up_exps_b,
++                down_exps_b, ids_unc, ids_unc, nullptr, weights, "ffn_moe_", false, true);
++            ggml_build_forward_expand(gf, out_unc);
++            // the first expert product starts a split: its ids are known before it, the copy callback uploads what they use
++            for (int i = n_unc0; i < ggml_graph_n_nodes(gf); ++i) {
++                ggml_tensor * t = ggml_graph_node(gf, i);
++                if (t->op == GGML_OP_MUL_MAT_ID) {
++                    ggml_backend_sched_split_before(sched, t);
++                    break;
++                }
++            }
++            moe_out = ggml_add(ctx0, out_bank, out_unc);
++        }
 +    } else {
 +        // mixed path (expert cache, docs/DECISIONS.md 72, 74): the cached experts on the device, the others on the CPU at the same
 +        // time (the scheduler queues the device split before the CPU computes), the two sums added at the end of the layer; a
@@ -14919,13 +16415,6 @@ index b99370e2d..ea2ac0c4b 100644
 +            cnt = ggml_cpy(ctx0, ggml_add(ctx0, ec->cnt, cs), ec->cnt);
 +            cb(cnt, "ffn_moe_count", il);
 +        }
-+        auto pick = [](const std::map<const ggml_tensor *, ggml_tensor *> & m, ggml_tensor * t) -> ggml_tensor * {
-+            if (t == nullptr) {
-+                return nullptr;
-+            }
-+            const auto it = m.find(t);
-+            return it != m.end() ? it->second : t;
-+        };
 +        auto set_backend = [&](int i0, ggml_backend_t backend) {
 +            for (int i = i0; i < ggml_graph_n_nodes(gf); ++i) {
 +                ggml_tensor * t = ggml_graph_node(gf, i);
@@ -14946,10 +16435,7 @@ index b99370e2d..ea2ac0c4b 100644
 +        if (ec->backend) {
 +            set_backend(n_look0, ec->backend);
 +        }
- 
--    if (n_expert_used_il == 1) {
--        // avoid returning a non-contiguous tensor
--        moe_out = ggml_cont(ctx0, moe_out);
++
 +        auto device_side = [&]() -> ggml_tensor * {
 +            // the banks, the device instances of the per-expert tensors (indexed by the expert id)
 +            const int n_dev0 = ggml_graph_n_nodes(gf);
@@ -14977,7 +16463,57 @@ index b99370e2d..ea2ac0c4b 100644
 +            return out_cpu;
 +        };
 +
-+        if (all) {
++        // the stream path (docs/DECISIONS.md 75): the device sends the layer's input, the CPU ids and the weights to the cache's
++        // helper thread (host memory), computes its own side, then waits in its queue for the helper's sum; with no uncached
++        // selection the helper skips the layer and the device does not wait. One split, no host synchronization.
++        const bool stream = !all && ec->k > 0 && ecache->stream(n_tokens) && ec->x_embd >= n_embd && ec->x_used >= n_used &&
++            ec->backend != nullptr;
++        if (stream) {
++            ggml_tensor * mask_sel = ggml_get_rows(ctx0, ec->mask, ids_1d); // [1, n_ids]
++            ggml_tensor * n_cpu = ggml_sum(ctx0, ggml_scale_bias(ctx0, mask_sel, -1.0f, 1.0f));
++            cb(n_cpu, "ffn_moe_n_cpu", il);
++            ggml_tensor * x_c = ggml_is_contiguous(cur)     ? cur     : ggml_cont(ctx0, cur);
++            ggml_tensor * w_c = ggml_is_contiguous(weights) ? weights : ggml_cont(ctx0, weights);
++            const int n_s0 = ggml_graph_n_nodes(gf);
++            ggml_tensor * sent = ggml_host_send(ctx0, x_c, ids_cpu, w_c, n_cpu, &ec->xsend);
++            cb(sent, "ffn_moe_sent", il);
++            ggml_build_forward_expand(gf, sent);
++            set_backend(n_s0, ec->backend);
++            ggml_tensor * out_dev = device_side();
++            const int n_r0 = ggml_graph_n_nodes(gf);
++            ggml_tensor * got = ggml_host_recv(ctx0, sent, out_dev, n_embd, n_tokens, &ec->xrecv);
++            cb(got, "ffn_moe_stream_out", il);
++            moe_out = ggml_add(ctx0, out_dev, got);
++            ggml_build_forward_expand(gf, moe_out);
++            set_backend(n_r0, ec->backend);
++
++            // the CPU side into a graph of its own: its inputs live in the exchange memory, the helper computes it
++            auto & sg = res->ec_stream;
++            if (sg.gf == nullptr) {
++                sg.gf = ggml_new_graph_custom(ctx0, (size_t) LLAMA_EC_STREAM_NODES*hparams.n_layer(), false);
++            }
++            llama_ec_stream_layer sl;
++            sl.il  = il;
++            sl.gf  = ggml_new_graph_custom(ctx0, LLAMA_EC_STREAM_NODES, false);
++            sl.x   = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, cur->ne[1], n_tokens);
++            sl.ids = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, n_used, n_tokens);
++            sl.w   = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, weights->ne[0], weights->ne[1], weights->ne[2]);
++            ggml_format_name(sl.x,   "ffn_moe_stream_x-%d", il);
++            ggml_format_name(sl.ids, "ffn_moe_stream_ids-%d", il);
++            ggml_format_name(sl.w,   "ffn_moe_stream_w-%d", il);
++            gf_side = sl.gf;
++            ggml_tensor * out_h = experts_sum(sl.x, up_exps, gate_exps, gate_up_exps, down_exps,
++                pick(ec->host, up_exps_b), pick(ec->host, gate_exps_b), pick(ec->host, gate_up_exps_b), pick(ec->host, down_exps_b),
++                sl.ids, sl.ids, nullptr, sl.w, "ffn_moe_stream_");
++            if (out_h->view_src != nullptr || !ggml_is_contiguous(out_h)) {
++                out_h = ggml_cont(ctx0, out_h);
++            }
++            ggml_build_forward_expand(sl.gf, out_h);
++            gf_side = nullptr;
++            sl.out = out_h;
++            ggml_build_forward_expand(sg.gf, out_h);
++            sg.layers.push_back(sl);
++        } else if (all) {
 +            // every expert cached: the device only, no split of the CPU
 +            moe_out = device_side();
 +        } else if (ec->k == 0) {
@@ -14999,15 +16535,16 @@ index b99370e2d..ea2ac0c4b 100644
      }
  
      cb(moe_out, "ffn_moe_out", il);
-@@ -2638,6 +2793,39 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2638,6 +2898,40 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      return moe_out;
  }
  
-+const llama_expert_cache_layer * llm_graph_context::build_moe_ecache_layer(int il, int64_t n_tokens, std::initializer_list<ggml_tensor *> ws) const {
++const llama_expert_cache_layer * llm_graph_context::build_moe_ecache_layer(int il, int64_t n_tokens, std::initializer_list<ggml_tensor *> ws,
++        bool prompt) const {
 +    if (ecache == nullptr) {
 +        return nullptr;
 +    }
-+    const llama_expert_cache_layer * ec = ecache->graph_layer(il, n_tokens);
++    const llama_expert_cache_layer * ec = prompt ? ecache->prompt_layer(il, n_tokens) : ecache->graph_layer(il, n_tokens);
 +    if (ec == nullptr) {
 +        return nullptr;
 +    }
@@ -15040,10 +16577,18 @@ index b99370e2d..ea2ac0c4b 100644
           ggml_tensor * selected_experts,
           ggml_tensor * up_exps,
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 0f8ad8ac9..31f57b7e5 100644
+index 0f8ad8ac9..5a3cb894e 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -24,6 +24,8 @@ struct llama_prec_policy;
+@@ -4,6 +4,7 @@
+ #include "llama-batch.h"
+ #include "llama-hparams.h"
+ #include "llama-adapter.h"
++#include "llama-expert-cache.h"
+ 
+ #include <cstdint>
+ #include <cstdlib>
+@@ -24,6 +25,8 @@ struct llama_prec_policy;
  struct llama_hadamard;
  
  class llama_moe_cache;
@@ -15052,7 +16597,7 @@ index 0f8ad8ac9..31f57b7e5 100644
  
  struct llama_memory_context_i;
  
-@@ -806,6 +808,10 @@ struct llm_graph_params {
+@@ -806,6 +809,10 @@ struct llm_graph_params {
      const llama_cross            * cross;
      const llama_moe_cache        * moe_cache;
  
@@ -15063,7 +16608,7 @@ index 0f8ad8ac9..31f57b7e5 100644
      const llama_prec_policy * prec_policy = nullptr;
  
      const llama_hadamard * hdmd = nullptr;
-@@ -911,7 +917,9 @@ struct llm_graph_params {
+@@ -911,7 +918,9 @@ struct llm_graph_params {
              gtype == other.gtype &&
              cvec  == other.cvec  &&
              loras == other.loras &&
@@ -15074,7 +16619,17 @@ index 0f8ad8ac9..31f57b7e5 100644
      }
  };
  
-@@ -1069,6 +1077,7 @@ struct llm_graph_context {
+@@ -984,6 +993,9 @@ public:
+ 
+     std::map<std::pair<const ggml_tensor *, const ggml_tensor *>, ggml_tensor *> hdmd_inputs;
+ 
++    // the expert cache's stream path: the CPU side of its mixed layers (computed by the cache's helper thread)
++    llama_ec_stream_graph ec_stream;
++
+     ggml_context_ptr ctx_compute;
+ 
+     // memory buffers used to evaluate the model
+@@ -1069,6 +1081,7 @@ struct llm_graph_context {
      const llama_memory_context_i * mctx;
      const llama_cross            * cross;
      const llama_moe_cache        * moe_cache;
@@ -15082,12 +16637,24 @@ index 0f8ad8ac9..31f57b7e5 100644
  
      const llama_prec_policy * prec_policy;
  
-@@ -1233,6 +1242,9 @@ struct llm_graph_context {
+@@ -1086,6 +1099,9 @@ struct llm_graph_context {
+     ggml_context * ctx0 = nullptr;
+     ggml_cgraph  * gf   = nullptr;
+ 
++    // the expert cache's stream path: the CPU side of a MoE layer is built into this graph instead of gf
++    mutable ggml_cgraph * gf_side = nullptr;
++
+     llm_graph_context(const llm_graph_params & params);
+     virtual ~llm_graph_context() = default;
+ 
+@@ -1233,6 +1249,11 @@ struct llm_graph_context {
               ggml_tensor * post_exp_norm = nullptr,
                     float   post_exp_norm_eps = 1e-5f) const;
  
 +    // the expert cache data of a MoE layer for the mixed path, nullptr for the old path (a reason is logged once)
-+    const llama_expert_cache_layer * build_moe_ecache_layer(int il, int64_t n_tokens, std::initializer_list<ggml_tensor *> ws) const;
++    // the layer's mixed path (or with prompt: the banks of the prompt's old path), nullptr if it runs the old way
++    const llama_expert_cache_layer * build_moe_ecache_layer(int il, int64_t n_tokens, std::initializer_list<ggml_tensor *> ws,
++            bool prompt = false) const;
 +
      // the slots of the selected experts in the MoE cache, nullptr if the experts of the layer are not read from the cache
      ggml_tensor * build_moe_cache_slots(
@@ -20939,10 +22506,10 @@ index 45d9a3eda..85e782c30 100644
      run("test_buft_alloc_buffer_n_views", test_buft_alloc_buffer_n_views);
 diff --git a/tests/test-expert-cache.cpp b/tests/test-expert-cache.cpp
 new file mode 100644
-index 000000000..40a5938ce
+index 000000000..5854c1fd6
 --- /dev/null
 +++ b/tests/test-expert-cache.cpp
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,720 @@
 +// dual-buffer fork, the expert cache (docs/DECISIONS.md 72):
 +//   - the policy (src/llama-expert-policy.h): the decaying counters, the swap limit and margin, the split of a device budget
 +//     among the layers (a growth adds the best experts, a shrink drops the worst, the layers evenly without statistics), the
@@ -21257,7 +22824,8 @@ index 000000000..40a5938ce
 +// the model with its experts in host memory (dual-buffer copies) and the rest on the GPU (gpu) or the CPU; two requests;
 +// exps_gpu: the old placement with every expert on the GPU too (the reference of the device's own numbers)
 +// dyn: a dynamic KV (256 cells growing to 1024) and a long prompt: the KV growth takes room from a filled cache
-+static bool run(const std::string & path, bool gpu, std::vector<float> & logits, bool exps_gpu = false, bool dyn = false) {
++static bool run(const std::string & path, bool gpu, std::vector<float> & logits, bool exps_gpu = false, bool dyn = false,
++        bool prompt = false) {
 +    llama_model_params mp = llama_model_default_params();
 +    static const llama_model_tensor_buft_override ovr[] = {
 +        { "\\.ffn_(up|down|gate|gate_up)_(ch|)exps", ggml_backend_cpu_buffer_type() },
@@ -21278,6 +22846,9 @@ index 000000000..40a5938ce
 +    cp.n_ubatch   = 64;
 +    cp.n_threads  = 2;
 +    cp.op_offload = false; // the prompt on the CPU too: the comparison is about the generation
++    if (prompt) {
++        cp.op_offload = true; // the prompt's old path: the experts uploaded (the cached ones read from the banks)
++    }
 +    if (dyn) {
 +        cp.n_ctx           = 1024;
 +        cp.n_ctx_init      = 256;
@@ -21290,6 +22861,17 @@ index 000000000..40a5938ce
 +        // a short request fills the cache, the long prompt after it needs room for its K/V
 +        ok = ok && run_request(ctx, 9, 4, 0, logits);
 +        ok = ok && run_request(ctx, 300, 12, 13, logits);
++        llama_free(ctx);
++        llama_model_free(model);
++        return ok;
++    }
++    if (prompt) {
++        // two 48-token prompts (large batches: the op offload) with a few tokens each
++        ok = ok && run_request(ctx, 48, 3, 0, logits);
++        ok = ok && run_request(ctx, 48, 3, 51, logits);
++        if (ok) {
++            llama_expert_cache_report(ctx, 0, 1);
++        }
 +        llama_free(ctx);
 +        llama_model_free(model);
 +        return ok;
@@ -21374,6 +22956,7 @@ index 000000000..40a5938ce
 +    set_env("LLAMA_EXPERT_CACHE_DECAY", "0.5");
 +    set_env("LLAMA_EXPERT_CACHE_TIMING", "1");
 +    set_env("LLAMA_EXPERT_CACHE_DIR", nullptr);
++    set_env("LLAMA_EXPERT_CACHE_PREFILL", "1");
 +    set_env("LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT", "0"); // the large batches (48 tokens) on the mixed path too
 +
 +    // the old path: the cache off, the same placement
@@ -21382,6 +22965,10 @@ index 000000000..40a5938ce
 +    log_text.clear();
 +    CHECK(run(path, gpu, ref), "%s: the run without the cache", where);
 +    CHECK(log_text.find("expert cache: off") != std::string::npos, "%s: the cache is off", where);
++    // the old placement's token, split by split, and its ops (docs/DECISIONS.md 75)
++    CHECK(log_text.find("llama_context: slot 0, task 1: a token, every split on its own:") != std::string::npos,
++        "%s: the time of a token without the cache", where);
++    CHECK(log_text.find(" device ops, ") != std::string::npos, "%s: the ops of a token without the cache", where);
 +    // on a GPU the experts' own numbers: the old path with every expert on the GPU; the mixed path lies between the two
 +    std::vector<float> ref_dev;
 +    double d_dev = 0;
@@ -21434,6 +23021,16 @@ index 000000000..40a5938ce
 +                "%s, %s MiB: the cache was sized", where, mib);
 +        }
 +        CHECK(count_of(log_text, "summary:") >= 2, "%s, %s MiB: a report per request", where, mib);
++        // the stream path where the device runs the exchange (the CPU as the device), else the split path
++        if (part) {
++            const bool stream = log_text.find("generation on the stream path") != std::string::npos;
++            CHECK(stream == !gpu || (gpu && log_text.find("generation on the split path") != std::string::npos),
++                "%s, %s MiB: generation on the %s path", where, mib, gpu ? "split (Vulkan has no exchange)" : "stream");
++            if (!gpu) {
++                CHECK(log_text.find(", the helper ") != std::string::npos, "%s, %s MiB: the helper computed the CPU side", where, mib);
++                CHECK(log_text.find("the stream path failed") == std::string::npos, "%s, %s MiB: no wait timed out", where, mib);
++            }
++        }
 +        if (gpu && part) {
 +            CHECK(log_text.find("did not overlap") == std::string::npos, "%s, %s MiB: the two sides overlapped", where, mib);
 +            CHECK(log_text.find("per token: CPU") != std::string::npos, "%s, %s MiB: the timed tokens per layer", where, mib);
@@ -21463,8 +23060,60 @@ index 000000000..40a5938ce
 +        CHECK(n_down >= 4, "%s: the resizes between the requests (%d)", where, n_down);
 +        CHECK(log_text.find("MiB copied on the device") != std::string::npos, "%s: the resize lines", where);
 +        if (gpu) { // with the CPU as the device the whole graph is one split: its statistics are not kept
-+            CHECK(log_text.find("prompt: the mixed path, hit") != std::string::npos, "%s: the prompt's large batches on the mixed path", where);
++            CHECK(log_text.find("tokens on the mixed path (the expected hit), hit") != std::string::npos, "%s: the prompt's large batches on the mixed path", where);
 +        }
++    }
++
++    // the split path against the stream path (the CPU as the device: the same numbers), LLAMA_EXPERT_CACHE_EXEC=split
++    if (!gpu) {
++        set_env("LLAMA_EXPERT_CACHE_MAX_MIB", "0.07");
++        set_env("LLAMA_EXPERT_CACHE_EXEC", "split");
++        std::vector<float> got_split;
++        log_text.clear();
++        CHECK(run(path, gpu, got_split), "%s: the split path", where);
++        const double d = max_diff(ref, got_split);
++        printf("%s, the split path (LLAMA_EXPERT_CACHE_EXEC=split): max |logit difference| %.3g\n", where, d);
++        CHECK(d <= tol, "%s, the split path: the logits differ by %.3g > %.3g", where, d, tol);
++        CHECK(log_text.find("generation on the split path (LLAMA_EXPERT_CACHE_EXEC=split)") != std::string::npos, "%s: the split path's line", where);
++        set_env("LLAMA_EXPERT_CACHE_EXEC", nullptr);
++        set_env("LLAMA_EXPERT_CACHE_MAX_MIB", nullptr);
++    }
++
++    // the prompt's old path (op offload): the cached experts read from the banks, the others uploaded (their ids -1 on the
++    // other side); against the old placement, and the copies of LLAMA_EXPERT_CACHE_PROMPT_BANKS=0
++    {
++        set_env("LLAMA_EXPERT_CACHE_PREFILL", nullptr);
++        std::vector<float> ref_pp, ref_pp_dev, got_pp, got_pp_copy;
++        set_env("LLAMA_EXPERT_CACHE", "0");
++        CHECK(run(path, gpu, ref_pp, false, false, true), "%s: the prompts without the cache", where);
++        double tol_pp = tol;
++        if (gpu) {
++            CHECK(run(path, gpu, ref_pp_dev, true, false, true), "%s: the prompts with the experts on the GPU", where);
++            tol_pp = 1.25*max_diff(ref_pp, ref_pp_dev) + 1e-3*scale;
++        }
++        set_env("LLAMA_EXPERT_CACHE", nullptr);
++        set_env("LLAMA_EXPERT_CACHE_MAX_MIB", "0.07");
++        log_text.clear();
++        CHECK(run(path, gpu, got_pp, false, false, true), "%s: the prompts with the cache", where);
++        double d = max_diff(ref_pp, got_pp);
++        printf("%s, the prompt's old path from the banks: max |logit difference| %.3g (tolerance %.3g)\n", where, d, tol_pp);
++        CHECK(d <= tol_pp, "%s, the prompt from the banks: the logits differ by %.3g > %.3g", where, d, tol_pp);
++        CHECK(log_text.find("tokens on the old path (op offload; the cached experts read from the banks") != std::string::npos,
++            "%s: the prompt's old path from the banks", where);
++        if (gpu) {
++            CHECK(log_text.find("MiB of experts uploaded, 0 MiB copied on the device") != std::string::npos,
++                "%s: the prompt uploads without copies on the device", where);
++        }
++        set_env("LLAMA_EXPERT_CACHE_PROMPT_BANKS", "0");
++        log_text.clear();
++        CHECK(run(path, gpu, got_pp_copy, false, false, true), "%s: the prompts with the copies", where);
++        d = max_diff(ref_pp, got_pp_copy);
++        printf("%s, the prompt's old path with the copies (LLAMA_EXPERT_CACHE_PROMPT_BANKS=0): max |logit difference| %.3g\n", where, d);
++        CHECK(d <= tol_pp, "%s, the prompt with the copies: the logits differ by %.3g > %.3g", where, d, tol_pp);
++        CHECK(log_text.find("the cached experts copied into the upload") != std::string::npos, "%s: the copies' line", where);
++        set_env("LLAMA_EXPERT_CACHE_PROMPT_BANKS", nullptr);
++        set_env("LLAMA_EXPERT_CACHE_MAX_MIB", nullptr);
++        set_env("LLAMA_EXPERT_CACHE_PREFILL", "1");
 +    }
 +
 +    // a filled cache gives room to the KV (dynamic, a fixed budget of 1 MiB): the experts it keeps are copied on the device
@@ -21484,6 +23133,8 @@ index 000000000..40a5938ce
 +        printf("%s, dynamic KV, the cache shrinks for it: max |logit difference| %.3g (tolerance %.3g)\n", where, d, tol_dyn);
 +        CHECK(d <= tol_dyn, "%s, dynamic KV: the logits differ by %.3g > %.3g", where, d, tol_dyn);
 +        CHECK(log_text.find("the KV or another allocation needs room") != std::string::npos, "%s, dynamic KV: the cache shrank", where);
++        // generation: the compute buffer for small batches only, the large one back for the next prompt
++        CHECK(log_text.find("the compute buffer for batches of up to") != std::string::npos, "%s, dynamic KV: the small compute buffer", where);
 +        set_env("LLAMA_ZONES_HEADROOM_MIB", nullptr);
 +        set_env("LLAMA_EXPERT_CACHE_STEP_MIB", nullptr);
 +    }
@@ -21532,6 +23183,7 @@ index 000000000..40a5938ce
 +    set_env("LLAMA_EXPERT_CACHE_DIR", nullptr);
 +    set_env("LLAMA_EXPERT_CACHE_MAX_MIB", nullptr);
 +    set_env("LLAMA_EXPERT_CACHE_TEST_DEVICE", nullptr);
++    set_env("LLAMA_EXPERT_CACHE_PREFILL", nullptr);
 +}
 +
 +int main() {

@@ -415,3 +415,18 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - A GPU-oldal a nem cache-elt választásokra továbbra is számol (maszkolva): a CUDA/HIP `mul_mat_id` nem ismeri a kihagyást, öt kernelút módosítása helyben nem ellenőrizhető.
 
 (c) **Ellenőrzés helyben:** `test-expert-cache` (kihagyás, teljes cache tisztán GPU-n, a prompt nagy batch-e a vegyes úton, a GPU-s számlálás pontos összege, a bontás, a logitok), `test-moe-trace`, `test-moe-stats`, `test-load-once`, `test-park-state` zöld CPU-n és Vulkanon; llama-serveres próba (granite).
+
+154. **Expert-cache a harmadik NAS-mérés után: generálás egy folyamban (a GPU nem áll meg rétegenként), a prompt régi útja a bankokból, a generálás kis számítási puffere, op-számok, rocprofv3 és llama-bench az image-ben (a 151–153 kiegészítése).**
+
+(a) **Mérés (NAS, `aa5760d`):** a kiválasztás jó (coder hosszú kontextus: kb. 74% találat kb. 37% VRAM-kerettel, a régi elhelyezés ugyanennyivel kb. 42%), a generálás mégis csak +7% (coder 26,5 → 28,3 tok/s, gpt-oss +7–10%): MoE-rétegenként kb. 3 split és egy host-szinkron (coder: 146 split tokenenként, a régi 52; 48 visszaolvasás). A vegyes prefill rossz (gpt-oss 679 → 316, coder 304 → 218 tok/s); `PREFILL=0`-val is lassabb a régi elhelyezésnél (589 és 294). `PREFILL=0` mellett a napló hibásan „prompt: the mixed path”-t írt.
+
+(b) **Felmérés és döntés (fork DECISIONS 75):** a `hipStreamWaitValue` jelzőmemóriát kér, a ROCclr alapból egy pollozó blit kernellel valósítja meg, HIP-gráfba csak béta csomópontként kerül; egy HW-queue mellett minden stream egy sorban áll. A legközelebbi működő változat ezzel egyenértékű: saját pollozó kernel finom szemcsés, rögzített host-memórián (közönséges kernel, ezért a HIP-gráfba is bekerül; időkorláttal).
+
+(c) **Változás:** patch 003 a fork commitjából (fork DECISIONS 75).
+- **Generálás (stream út, alapból):** a GPU a teljes tokent egy splitben futtatja. Rétegenként a bemenetet, a CPU-azonosítókat és a súlyokat a host-memóriába írja és jelez; a cache segédszála kiszámolja a nem cache-elt experteket és jelez; a GPU a saját oldala után a jelzőre vár a saját sorában. Ha nincs nem cache-elt választás, a GPU nem vár. Időtúllépés után hibanapló és a split út. `LLAMA_EXPERT_CACHE_EXEC=split` a régi út (A/B).
+- **Prompt:** alapból a régi úton (`LLAMA_EXPERT_CACHE_PREFILL=0` az alap). A lassulás oka a cache-elt expertek eszközön belüli másolása volt a feltöltésbe; most a bankokból olvas (a CUDA/HIP `mul_mat_id` `-1`-et kezel), csak a nem cache-elteket tölti fel. `LLAMA_EXPERT_CACHE_PROMPT_BANKS=0` a másolós változat (A/B).
+- **Kis számítási puffer generáláskor:** a felszabaduló hely a cache-é, a következő prompt előtt visszakerül. `LLAMA_EXPERT_CACHE_GEN_BUFFER=0` kikapcsolja.
+- **Bontás és op-számok:** `LLAMA_EXPERT_CACHE=0` mellett is; tokenenként splitek, eszköz- és CPU-opok, HIP-en a lefutott opok és a host-indítások (ebből gráfindítás).
+- **Image:** `llama-bench` (`/usr/lib/ollama/llama-bench`, indító: `dualbuf-test/llama-bench.sh`), `rocprofv3` (a ROCm-build rocprofiler-sdk csomagjai, `/usr/lib/ollama/rocprof`, indító: `dualbuf-test/rocprofv3.sh`), `python3`.
+
+(d) **Ellenőrzés helyben:** `test-expert-cache` (stream út a CPU mint eszköz módban 0 eltéréssel, split út, a prompt régi útja a bankokból és a másolós változat, a kis puffer, a régi elhelyezés bontása), `test-moe-trace`, `test-moe-stats`, `test-load-once`, `test-park-state` zöld; a patch-lánc (001, 003, 004, 005) b12177-re alkalmazható; `go test ./llm`. Laptop llama-server (granite, Vulkan): a prompt régi útja másolás nélkül; generáláskor a cache 394 → 674 MiB, a találat 54% → 94%. A HIP-kód (pollozó kernel, `-1` az MMQ-ban) csak a CI-ben fordul, a működést a NAS-mérés dönti el.

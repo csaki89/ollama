@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 9907591af") {
-		t.Fatal("patch 003: the header does not name the fork commit 9907591af")
+	if !strings.Contains(header, "dual-buffer 012e96cba") {
+		t.Fatal("patch 003: the header does not name the fork commit 012e96cba")
 	}
 }
 
@@ -829,6 +829,31 @@ func TestDualbufPatchExpertCacheSkip(t *testing.T) {
 		"src/llama-expert-cache.cpp": {"void read_counts() {", "bool update_prefill() {", "a token, every split on its own:",
 			`ec_env("LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT")`, `ec_env("LLAMA_EXPERT_CACHE_OVERLAP")`},
 		"tests/test-expert-cache.cpp": {"the share of the skipped CPU sides", "the prompt's large batches on the mixed path", "counts %g selections"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 154: the stream path of the generation (the host exchange ops, the helper thread), the prompt's old path from the
+// banks (mul_mat_id with -1 on CUDA/HIP), the small compute buffer in generation, the token's ops without the cache
+func TestDualbufPatchExpertCacheStream(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"ggml/include/ggml.h":             {"GGML_OP_HOST_SEND,", "struct ggml_host_xchg {", "GGML_API void ggml_mul_mat_id_set_skips(struct ggml_tensor * a);"},
+		"ggml/src/ggml-cuda/hostx.cu":     {"static __global__ void k_host_recv(const hx_recv_args a) {", "hipHostMallocCoherent", "GGML_HOST_XCHG_TIMEOUT_MS"},
+		"ggml/src/ggml-cuda/mmq.cu":       {"const bool skips = ggml_mul_mat_id_get_skips(dst);"},
+		"ggml/src/ggml-cuda/ggml-cuda.cu": {"ggml_backend_get_op_counts", "ggml_backend_host_xchg_alloc", "case GGML_OP_HOST_RECV:"},
+		"ggml/src/ggml-cuda/add-id.cu":    {"if (i11 < 0) {"},
+		"src/llama-expert-cache.cpp": {"void helper_main() {", `ec_env("LLAMA_EXPERT_CACHE_EXEC")`, `ec_env("LLAMA_EXPERT_CACHE_PROMPT_BANKS")`,
+			"generation on the %s path"},
+		"src/llama-graph.cpp": {"ggml_host_send(ctx0, x_c, ids_cpu, w_c, n_cpu, &ec->xsend);", "ggml_backend_sched_split_before(sched, t);"},
+		"src/llama-context.cpp": {"void llama_context::ecache_compute_mode(uint32_t n_tokens) {", `"LLAMA_EXPERT_CACHE_GEN_BUFFER"`,
+			"the prompt's op offload:", "ecache->stream_begin(res->ec_stream, cparams.n_threads);"},
+		"tests/test-expert-cache.cpp": {"the prompt's old path from the banks", "the split path (LLAMA_EXPERT_CACHE_EXEC=split)"},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

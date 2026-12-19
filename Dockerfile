@@ -238,7 +238,7 @@ COPY LLAMA_CPP_VERSION .
 COPY llama/server llama/server
 COPY llama/compat llama/compat
 COPY cmake cmake
-COPY tools/dualbuf/vmm-stress.cpp tools/dualbuf/vmm-stress-impl.cpp tools/dualbuf/vmm-stress.sh tools/dualbuf/
+COPY tools/dualbuf/vmm-stress.cpp tools/dualbuf/vmm-stress-impl.cpp tools/dualbuf/vmm-stress.sh tools/dualbuf/rocprofv3.sh tools/dualbuf/llama-bench.sh tools/dualbuf/
 RUN --mount=type=cache,target=/root/.ccache \
     set -e; \
     cmake -S llama/server --preset rocm_v10_linux ${LLAMA_SERVER_ROCM_CMAKE_ARGS}; \
@@ -253,8 +253,32 @@ RUN --mount=type=cache,target=/root/.ccache \
     hipcc -O2 --offload-arch="${ROCM_KEEP_ARCH:-gfx1030}" -o "$T/vmm-stress" tools/dualbuf/vmm-stress.cpp; \
     clang++ -std=c++17 -O2 -I"$INC" -o "$T/vmm-stress-impl" tools/dualbuf/vmm-stress-impl.cpp -L"$GGML" -L"$BASE" -lggml -lggml-base; \
     cp tools/dualbuf/vmm-stress.sh "$T/"; chmod +x "$T/vmm-stress.sh"; \
+    cp tools/dualbuf/rocprofv3.sh tools/dualbuf/llama-bench.sh "$T/"; chmod +x "$T/rocprofv3.sh" "$T/llama-bench.sh"; \
     ccache -s || true; \
     rm -rf "$B"
+# dual-buffer fork: rocprofv3 (the rocprofiler-sdk packages of this ROCm) under lib/ollama/rocprof in the ROCm layout (bin, lib,
+# libexec, share), with the libraries it needs that rocm_v10 does not have; run it with dualbuf-test/rocprofv3.sh
+RUN set -e; \
+    P=$PWD/dist/lib/ollama/rocprof; D=$PWD/dist/lib/ollama/rocm_v10; mkdir -p "$P/lib"; \
+    pkgs=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'rocprofiler-sdk*' 2>/dev/null | awk '$1 == "installed" && $2 !~ /-dev$/ { print $2 }'); \
+    test -n "$pkgs"; echo "rocprofiler-sdk packages: $pkgs"; \
+    for f in $(dpkg -L $pkgs); do \
+        [ -f "$f" ] || continue; \
+        case "$f" in /opt/rocm*/*) r=${f#/opt/rocm*/} ;; *) continue ;; esac; \
+        case "$r" in include/*|share/doc/*|lib/cmake/*|share/*/samples/*|share/*/tests/*|*/tests/*) continue ;; esac; \
+        mkdir -p "$P/$(dirname "$r")"; cp -L "$f" "$P/$r"; \
+    done; \
+    test -f "$P/bin/rocprofv3"; \
+    for e in $(find "$P" -type f); do \
+        head -c 4 "$e" | grep -q ELF || continue; \
+        for dep in $(LD_LIBRARY_PATH="$P/lib:$D" ldd "$e" 2>/dev/null | awk '/=> \// { print $3 }'); do \
+            b=$(basename "$dep"); \
+            case "$b" in libc.so*|libm.so*|libstdc++*|libgcc_s*|ld-linux*|libpthread*|libdl.so*|librt.so*) continue ;; esac; \
+            case "$dep" in "$P"/*|"$D"/*) continue ;; esac; \
+            [ -e "$P/lib/$b" ] || [ -e "$D/$b" ] || { cp -L "$dep" "$P/lib/$b"; echo "rocprof: added $b"; }; \
+        done; \
+    done; \
+    du -sh "$P"
 # the fixed libhsa-runtime64 (rocr-10-fix) in place of the shipped one; its libraries that are not there yet next to it
 COPY --from=rocr-10-fix /opt/rocr-fix /opt/rocr-fix
 RUN set -e; \

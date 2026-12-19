@@ -292,13 +292,14 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
    - **Prompt-feldolgozás:** nagy batch-nél szinte minden expert kell, ott a dual-buffer / op offload marad, a vágás nem számít.
    - **A halmaz cseréje** új permutációt jelent, vagyis újratöltést. A betöltések között a statisztika mentése és betöltése kell.
 
-### Megvalósítva: expert-cache (DECISIONS 151–153, fork DECISIONS 72–74; alapból bekapcsolva)
+### Megvalósítva: expert-cache (DECISIONS 151–154, fork DECISIONS 72–75; alapból bekapcsolva)
 
 A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) alapján a fenti 1. és 2. pont helyett egy saját cache készült. A `mul_mat_id` kettévágása nem kell hozzá, mert az upstream CPU-kernel a -1 azonosítót kihagyja. A tenzorok átrendezése sem kell, mert a GPU-oldal slotokkal dolgozik.
 
 - **Elhelyezés:** MoE-nél minden expert a RAM-ban (`CPU_REPACK` + rögzített dual-buffer másolat), a többi a GPU-n. A szabad VRAM a cache-é, rétegenként saját bankokkal; a rétegek slotszáma a számlálók szerint eltérhet.
-- **Generálás** (legfeljebb 31 tokenes ubatch): rétegenként a cache-elt expertek a GPU-n, a többi a CPU-n, egyszerre. A réteg végén a két összeg összeadódik; rétegenként egy GPU→CPU szinkron van (a CPU-oldal bemenetei), mint egy CPU-s réteg előtt.
-- **Prefill:** a régi dual-buffer út; a cache-ben lévő expertet nem tölti fel újra.
+- **Generálás** (legfeljebb 31 tokenes ubatch): rétegenként a cache-elt expertek a GPU-n, a többi a CPU-n, egyszerre. A stream úton (alap, DECISIONS 154) a GPU a tokent egy splitben futtatja: a CPU-oldal bemeneteit host-memóriába írja, a cache segédszála számol, a GPU a saját sorában vár az eredményre (host-szinkron és split nélkül; ha minden választás cache-elt, nem vár). A split úton (`LLAMA_EXPERT_CACHE_EXEC=split`) rétegenként egy GPU→CPU szinkron van.
+- **Prefill:** a régi dual-buffer út; a cache-elt experteket a bankokból olvassa, csak a többit tölti fel.
+- **Számítási puffer:** generáláskor csak kis batchekre, a felszabaduló hely a cache-é; a következő prompt előtt visszakerül.
 - **Tartalom:** felejtő számlálók; ablakonként legfeljebb néhány csere rétegenként, a feltöltés külön stream-en. A statisztika modellenként fájlba mentődik, és betöltéskor ebből indul a cache.
 - **Méret:** a zónák kerete szerint. A flex sáv szerepét átveszi: a K/V-nek és más futóknak először a cache enged; park elengedi, unpark visszatölti.
 
@@ -319,9 +320,13 @@ A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) a
 | `LLAMA_EXPERT_CACHE_LOG` | `1` | ablaksor minden N. ablakban (`0`: nincs) |
 | `LLAMA_EXPERT_CACHE_COPY_STREAM` | `1` | `0`: a cserék feltöltése a compute stream-en |
 | `LLAMA_EXPERT_CACHE_OVERLAP` | `1` | `0`: a GPU-oldal a routerrel egy splitben, a CPU-oldal utána (MoE-rétegenként egy split kevesebb, átfedés nélkül) |
-| `LLAMA_EXPERT_CACHE_PREFILL` | `1` | `0`: a prompt nagy batch-ei a régi úton (op offload) |
+| `LLAMA_EXPERT_CACHE_PREFILL` | `0` | `1`: a prompt nagy batch-ei a vegyes úton, ha a várt találat elég (a mérés szerint lassabb) |
 | `LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT` | `0.8` | a prompt nagy batch-ei a vegyes úton, ha a számlálók szerint várt találat legalább ennyi |
-| `LLAMA_EXPERT_CACHE_CPU_THREADS` | `0` | a CPU-oldal szálai generáláskor (0: mind) |
+| `LLAMA_EXPERT_CACHE_CPU_THREADS` | `0` | a CPU-oldal szálai generáláskor (0: a kontextus szálai; a stream úton a segédszál CPU-backendje) |
+| `LLAMA_EXPERT_CACHE_EXEC` | `stream` | `split`: a vegyes rétegek az ütemező splitjeivel, rétegenként szinkronnal (A/B) |
+| `LLAMA_EXPERT_CACHE_PROMPT_BANKS` | `1` | `0`: a prompt régi útja a cache-elt experteket a feltöltésbe másolja (A/B) |
+| `LLAMA_EXPERT_CACHE_GEN_BUFFER` | `1` | `0`: generáláskor is a prompt nagy számítási puffere |
+| `GGML_HOST_XCHG_TIMEOUT_MS` | `5000` | a GPU várakozásának korlátja a stream úton (lejártakor hibanapló és a split út) |
 
 **Naplósorok** (`docker logs`, a llama-server sorai):
 - `expert cache: N of M MoE layers, E experts each, X MiB per expert, all experts Y MiB; window ..., decay ..., swaps per layer and window, adapt on|off, swaps on a copy stream|on the compute stream; statistics <fájl> (loaded, W windows | none yet)`: induláskor;
@@ -335,6 +340,10 @@ A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) a
 **A CPU-oldal kihagyása és a token bontása** (DECISIONS 153): ha egy rétegben minden választás cache-elt, a CPU-oldal nem fut (a kérés összesítője: `the CPU side skipped in x% of the mixed layer tokens`); a teljesen cache-elt réteg tisztán a GPU-n fut. A következő sor egy tokent splitenként mérve bont: `a token, every split on its own: T ms = the MoE pairs … + the device splits outside the pairs … in N splits (… per split) + their input copies … + CPU splits outside the pairs … + the rest …; S splits, P pairs; an overlapped token: W ms`. A prompt nagy batch-ei 80% várt találat fölött a vegyes úton mennek (`update_prefill: … the prompt's large batches take the mixed path …`), az összesítő a prompt találati arányát is mutatja.
 
 **Váltások és szinkronok tokenenként** (DECISIONS 152): a vegyes úton MoE-rétegenként három split (GPU: attention, router, keresések; CPU: a nem cache-elt expertek; GPU: a cache-elt expertek, majd az összeg a következő réteggel), egy GPU→CPU várakozás (a CPU-oldal bemenetei egyszerre), egy CPU-gráf-indítás és egy aszinkron feltöltés. A qwen3-coder 48 MoE-rétegével ez tokenenként kb. 145 split és 48 várakozás; az egész-réteges elhelyezésnél tokenenként néhány split és várakozás (a CPU-rétegek egy tömbben). Magas találati aránynál a rétegenkénti fix költség (várakozás, szálindítás, barrierek) dönti el a sebességet, nem a sávszélesség: ezt a rétegenkénti `sync` és a `CPU side with no expert to compute` idő mutatja.
+
+**Stream út, prompt, puffer, op-számok** (DECISIONS 154): az összesítő `generation on the stream|split path (<ok>)`, `the helper x ms per token on the CPU`, és a prompt két része: `N tokens on the old path (op offload; the cached experts read from the banks, the others uploaded)`, `M tokens on the mixed path (...)`. Kérésenként `llama_context: ... the prompt's op offload: X MiB of experts uploaded, Y MiB copied on the device, N id readbacks (t ms)` és `llama_context: ... a token: S splits, D device ops, C CPU ops; the device ran O ops in L host launches (G graph launches, A ops launched alone)`. A régi elhelyezésben (`LLAMA_EXPERT_CACHE=0`) is: `llama_context: ... a token, every split on its own: ...`. A generálás kis puffere: `ecache_compute_mode: ... the compute buffer for batches of up to 31 tokens only`, `zones: compute buffer A -> B MiB`, `resize: expert cache: the generation's compute buffer is smaller: X -> Y MiB`.
+
+**Mérőeszközök az image-ben:** `docker exec <CONTAINER> /usr/lib/ollama/dualbuf-test/llama-bench.sh -m <MODEL.gguf> -p 512 -n 64` (a modell blobja az `<OLLAMA_MODELS>/blobs` alatt); `docker exec <CONTAINER> /usr/lib/ollama/dualbuf-test/rocprofv3.sh --kernel-trace --stats --output-format csv -d /tmp/prof -- /usr/lib/ollama/dualbuf-test/llama-bench.sh -m <MODEL.gguf> -p 0 -n 32` (kernelenkénti idők és darabszámok).
 
 **A trace mellette** (`LLAMA_MOE_TRACE`): a `placement` sor `expert_cache` (`bytes`, `slots`) és MoE-rétegenként `cache` (a cache-elt expertek) mezőt kap. Átméretezés és csere után `reason: "cache"`-szel újra íródik, így a `phase` és `window` sorok `placements`-e a cache tartalmát is megadja. Mérő módban (eval callback) a két oldal nem fut párhuzamosan, a sebesség ekkor sem a szokásos.
 
