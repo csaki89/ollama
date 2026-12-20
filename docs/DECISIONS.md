@@ -534,3 +534,31 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - A patch-lánc b12177-re alkalmazható, a változott fájlok a forkéval azonosak.
 - `go test ./llm ./discover ./multimodel` zöld.
 - A HIP-oldal (a pool korlátja és felszabadítása) csak a CI-ben fordul.
+
+159. **A befogadás minden eszközfoglalással számol, a futás közbeni foglalások előre lefoglalt arénából jönnek, a második modell betöltése kereten belül marad (a 158 javítása).**
+
+(a) **Mérés (NAS, `392e761`, az alkalmazásban, Qwen3.6 MoE, `num_ctx` 16384, NAS-TESTS 21):** mindhárom eset FAIL. A kb. 12k-s prompt split és stream úton is `ROCm error: out of memory`-val állt le, a második modell (qwen3-coder:30b) mellett már a 3k-s is. Ugyanarra a batchre a prompt sora 1376 MiB-os futás közbeni becslést írt, a befogadási sor csak a fix 256 MiB-ot könyvelte. A pool minden módban a könyvelésen túl foglalt (`the runtime temporaries go ... beyond their booking`), és a foglalás meg is történt. A második modell betöltésekor egy teljes kontextusú K/V foglalása bukott el (`Load failed`). Stream úton az első 3k-s prompt kb. negyedakkora sebességgel ment, mint a következő; előtte egy 1 tokenes batch befogadásánál a cache engedett.
+
+(b) **Okok:**
+- **A becslés a befogadásnál üres gráfot látott.** A `sched_reserve` a lefoglalt gráfon számolta a becslést, de az ütemező a foglalás végén visszaállítja a csomópontok backendjét: egyetlen eszközművelet sem számított, csak a fix rész.
+- **A pool korlátja csak naplózott.** A foglalás a futó gráfban történik, ott megállítani nem lehet.
+- **A keret induló értéke túl bő volt.** A zónák első lépése a mért szabad memóriából indult, a könyvelt, de még nem foglalt futás közbeni részt nem vonta le (a későbbi mérések igen). Ezt a cache is elfoglalta, a kártya többi felhasználójának hagyott tartalékból is.
+- **Foglalás a befogadás előtt.** A számítási puffer a befogadás előtt foglalódott, a staging-terület a keret mérése nélkül.
+- **A második modell.** A Qwen3.6 a fentiek miatt többet foglalt, mint amennyit könyvelt, így a második modell illesztése (fit) nem talált helyet. Sikertelen illesztésnél pedig nem volt dinamikus K/V: a teljes kontextusú K/V egyszerre foglalódott. A pontos lánc a második modell naplójával (`auto zones`, `fit`) erősíthető meg.
+- **A stream út lassú első promptja.** Az 1 tokenes batch befogadása generálás közbeni módban adott helyet: a cache sok rétegből vett el réseket, ami a rétegek újrafoglalása és a megtartott expertek szinkron újrafeltöltése. A szűk keretet a fenti könyvelési hibák okozták.
+
+(c) **Változás:** patch 003 a fork commitjából (fork `2929f4c59`, ottani DECISIONS 80).
+- **Felső korlát műveletenként, a backendben** (`ggml_backend_dev_op_pool_bytes`): a CUDA/HIP backend a saját dispatch-döntései szerint (MMQ, MMVQ, cuBLAS, a `mul_mat_id` útjai, flash attention, rendezések, scanek) összeadja, amit egy művelet egyszerre a poolból kér. A flash attention párhuzamos blokkjainak részeredménye legfeljebb 64 MiB (nagy batchnél kevesebb blokk; a generálásé jóval alatta marad, ott nem változik semmi).
+- **A könyvelés:** a gráf legnagyobb műveletének korlátja (+1/16, +4 MiB), plusz a fix 256 MiB (`LLAMA_RT_RESERVE_MIB`). A korlát a lefoglalt gráfon számolódik, újra felosztva, a csomópontok backendjével.
+- **Aréna:** a pool a könyvelt méretet egyetlen foglalásként, a batch előtt lefoglalja (szinkron után, gráfrögzítésen kívül). Futás közben minden poolfoglalás onnan jön, eszközfoglalás nincs. Ami nem fér bele, ERROR (`... beyond their booking ... the bound of the op is too low`), és a korlátok arányosan nőnek. Ennek nem szabad előfordulnia: a NAS-ellenőrzés hibának veszi.
+- **Befogadás a foglalások előtt:** a staging-terület mért kerettel; a prompt ubatch-terve (a számítási puffer és a korlát mérve, csak könyvelve); a befogadás; csak utána a számítási puffer és az aréna foglalása, mindkettő a könyvelésen belül, utána újraellenőrzés. A tervezett, még nem foglalt rész a mérésből és a keret induló értékéből is levonódik.
+- **A tartalék:** a befogadás a cache tartalékát (`cache_reserve_mib`) is meghagyja, amíg a cache engedni tud érte; hiánynál a cache egész rétegeket ad le (generálás közben is: semmi nem töltődik fel újra).
+- **Sikertelen illesztés:** auto zónákkal a K/V akkor is dinamikus (kis mérettel indul, a zónaszabály szerint nő). WARN: `auto zones: the fit failed: the placement as given, the dynamic KV only`.
+- **A befogadási sor tételesen:** `zones: a batch of N tokens starts with the budget at X MiB: ubatches of U tokens (K); booked for it: the compute buffer C MiB (G MiB more for this ubatch), the runtime temporaries R MiB (an arena of A MiB reserved before the batch for the largest op, <op> <név>; F MiB fixed), the staging area S MiB, the expert cache E MiB[; after ...]`.
+- **App-szintű ellenőrzés:** `app-prompt-check.sh` hibának veszi a `beyond their booking`, a `Load failed` és a sikertelen eszközfoglalás sorait is. Ellenőrzi, hogy minden prompt-batch sorában ott az aréna, és `-s <MODEL2>`-vel előbb egy második modellt tölt be, rövid kéréssel (NAS-TESTS 22).
+
+(d) **Ellenőrzés (helyben, fordítás és unit teszt):**
+- `test-expert-cache`, aréna: a lefoglalt méreten túli blokkot elutasítja és feljegyzi; a felszabadítás tetszőleges sorrendben megy; nincs átfedés.
+- `test-expert-cache`, szimulált pool (`LLAMA_RT_TEST_KIB_PER_TOKEN`): a befogadási sor a könyvelést és az ubatch korlátjánál nem kisebb arénát mutatja; nagy korlátnál kisebb az ubatch (a logitek a referencia szerint); ha semmi nem fér, a batch nem fut.
+- `test-moe-trace`, `test-moe-stats`, `test-park-state`, `go test ./llm/ ./discover/ ./multimodel/...` zöld.
+- A HIP-oldal (korlát, aréna) csak a CI-ben fordul; a NAS-mérés dönt.

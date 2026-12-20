@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 5c4c82aa7") {
-		t.Fatal("patch 003: the header does not name the fork commit 5c4c82aa7")
+	if !strings.Contains(header, "dual-buffer 2929f4c59") {
+		t.Fatal("patch 003: the header does not name the fork commit 2929f4c59")
 	}
 }
 
@@ -939,9 +939,9 @@ func TestDualbufPatchPromptUbatchAndTemporaries(t *testing.T) {
 func TestDualbufPatchZonesAdmit(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"src/llama-context.cpp": {"bool llama_context::zones_admit(uint32_t n_tokens) {", "if (!zones_admit(n_tokens_all)) {",
-			"starts with the budget at %.0f MiB: ubatches of %u tokens", "the batch is not run", `"ggml_backend_dev_pool_limit"`,
-			`"ggml_backend_pool_trim"`, "- (int64_t) zones_vram_margin - rt_pending();"},
-		"ggml/src/ggml-cuda/ggml-cuda.cu": {"ggml_cuda_pool_dev_limit[device].load()", "static size_t ggml_backend_cuda_pool_trim("},
+			"starts with the budget at %.0f MiB: %s%s%s", "the batch is not run", `"ggml_backend_pool_reserve"`,
+			`"ggml_backend_pool_trim"`, "- (int64_t) zones_vram_margin - rt_pending() - comp_pending();"},
+		"ggml/src/ggml-cuda/ggml-cuda.cu": {"ggml_cuda_pool_dev_overflow(device, arena_map.over, arena_map.size);", "static size_t ggml_backend_cuda_pool_trim("},
 		"tools/server/server-context.cpp": {"llama_expert_cache_active(ctx_tgt)", "const int checkpoint_offsets[] = {ec_whole ? 4 : 4 + n_ubatch, 4};"},
 		"include/llama.h":                 {"LLAMA_API bool   llama_expert_cache_active(const struct llama_context * ctx);"},
 		"tests/test-expert-cache.cpp":     {`set_env("LLAMA_ZONES_HEADROOM_MIB", "-8");`, "a batch of 600 tokens starts with the budget at "},
@@ -952,6 +952,40 @@ func TestDualbufPatchZonesAdmit(t *testing.T) {
 				t.Fatalf("patch 003: %s is missing %q", file, s)
 			}
 		}
+	}
+}
+
+// DECISIONS 159 (fork DECISIONS 80): the admission books every device allocation of a batch before it is made; the runtime
+// temporaries bounded per node by the backend and served from an arena reserved before the batch; a failed fit keeps the
+// dynamic KV
+func TestDualbufPatchArenaAdmission(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-context.cpp": {
+			"bool llama_context::rt_reserve() {", "bool llama_context::ub_plan(uint32_t ub) {", `"ggml_backend_dev_op_pool_bytes"`,
+			`"ggml_backend_dev_pool_overflow"`, "an arena of %.0f MiB reserved before the batch for the largest op",
+			"zones_headroom -= rt_pending() + comp_pending();", "room -= (int64_t) ecache->reserve();",
+			"ggml_backend_sched_split_graph(sched.get(), gf);",
+		},
+		"ggml/src/ggml-cuda/ggml-cuda.cu": {
+			"static size_t ggml_cuda_op_pool_bound(int device, const ggml_tensor * t) {",
+			"static bool ggml_backend_cuda_pool_reserve(ggml_backend_t backend, size_t bytes) {",
+			"bool reserve(size_t bytes) override {", "if (void * p = arena_alloc(size, actual_size)) {",
+		},
+		"ggml/src/ggml-cuda/fattn-common.cuh": {"GGML_CUDA_FATTN_TMP_MAX/std::max<size_t>(per, 1)"},
+		"ggml/src/ggml-cuda/pool-arena.h":     {"struct ggml_pool_arena {"},
+		"common/common.cpp":                   {"auto zones: the fit failed: the placement as given, the dynamic KV only"},
+		"tests/test-expert-cache.cpp":         {"static void test_pool_arena() {", `set_env("LLAMA_RT_TEST_KIB_PER_TOKEN", k.kib);`},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+	// the pool's limit that only logged is gone
+	if strings.Contains(patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu"), "+    if (strcmp(name, \"ggml_backend_dev_pool_limit\") == 0) {") {
+		t.Fatal("patch 003: the pool limit proc is still there")
 	}
 }
 

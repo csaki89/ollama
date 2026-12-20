@@ -176,3 +176,10 @@ A NAS hostján, a repó `tools/dualbuf` mappájából; az app a szokásos compos
 2. **Stream út:** `LLAMA_EXPERT_CACHE_EXEC=stream` a compose környezetében, újraindítás, ugyanez → `PASS`.
 3. **Többmodelles zónák:** egy második modell betöltve (pl. qwen3-coder:30b, egy rövid kéréssel), majd ugyanez a Qwen3.6-tal → `PASS` (szűk helynél a befogadási sorban `after the expert cache ...` / `the ubatch ... -> ...`).
 4. **Mit küldj vissza:** a szkript kimenetét mindhárom esetben (a `PASS`/`FAIL` sorok, a befogadási, az ubatch- és a staged sorok), és az Ollama `prompt eval rate`-jét.
+
+## 22. A befogadás minden foglalással, aréna, második modell (DECISIONS 159) (40 perc)
+A NAS hostján, a repó `tools/dualbuf` mappájából; az app a szokásos compose-zal fut.
+1. **Split út:** az app az alapbeállítással. Egy rövid kérés 256 token generálással (a cache megtelik), majd `app-prompt-check.sh -c <CONTAINER> -m <Qwen3.6 modellnév>` (egy kb. 3k-s és egy kb. 12k-s prompt) → `app-prompt-check: PASS`.
+2. **Stream út:** `LLAMA_EXPERT_CACHE_EXEC=stream` a compose környezetében, újraindítás, ugyanez → `PASS`; a két prompt `prompt eval rate`-je a szkript `PASS` soraiban.
+3. **Második modell mellett:** újraindítás után egy rövid kérés a Qwen3.6-nak, majd `app-prompt-check.sh -c <CONTAINER> -m <Qwen3.6 modellnév> -s qwen3-coder:30b` (előbb a coder töltődik be egy rövid kéréssel, és betöltve marad) → `PASS`.
+4. **Mit küldj vissza:** a szkript kimenetét mindhárom esetben, és ha FAIL: a második modell indulásának sorait (`fit`, `auto zones`, `dynamic KV`, `llama_kv_cache`), valamint a `zones:` és az `expert cache:` sorokat a hiba előtt.
