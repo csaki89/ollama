@@ -5,8 +5,10 @@
 #    short prompt and generation, both measured (t/s > 0) on a ROCm backend;
 # 2. the op profile of a generated token and a prompt batch (the expert cache on as in the app): the ops timed on the device;
 # 3. rocprofv3: a kernel trace of a short generation, summarized by kernel category.
-# Exit 0 if every step passed. A MoE model exercises the expert cache (its staging in step 2).
+# Exit 0 if every step passed. Every step places the model as the app does (LLAMA_BENCH_EXPERT_CACHE=1, -lm none: a MoE model's
+# experts in host memory, the expert cache on the device), so a MoE model larger than the card runs too.
 set -u
+export LLAMA_BENCH_EXPERT_CACHE="${LLAMA_BENCH_EXPERT_CACHE:-1}"
 T=$(dirname "$(readlink -f "$0")")
 M=""
 while [ $# -gt 0 ]; do
@@ -23,7 +25,7 @@ ok()   { echo "PASS: $1"; }
 bad()  { echo "FAIL: $1"; fail=1; }
 
 step "1. llama-bench on the ROCm device"
-if "$T/llama-bench.sh" -m "$M" -ngl 99 -p 64 -n 16 -r 1 -o json >"$O/bench.json" 2>"$O/bench.err"; then
+if "$T/llama-bench.sh" -m "$M" -ngl 99 -lm none -p 64 -n 16 -r 1 -o json >"$O/bench.json" 2>"$O/bench.err"; then
     grep -E "llama-bench.sh:" "$O/bench.err" || true
     if python3 - "$O/bench.json" <<'EOF'
 import json, sys
@@ -39,7 +41,7 @@ else
 fi
 
 step "2. the op profile (a generated token, a prompt batch)"
-if LLAMA_BENCH_EXPERT_CACHE=1 LLAMA_OP_PROFILE=gen,prompt LLAMA_OP_PROFILE_SKIP=0 \
+if LLAMA_OP_PROFILE=gen,prompt LLAMA_OP_PROFILE_SKIP=0 \
         "$T/llama-bench.sh" -m "$M" -ngl 99 -lm none -p 512 -n 4 -b 512 -ub 512 -r 1 >"$O/op.log" 2>&1; then
     grep -E "^op_profile: a (generated token|prompt batch) \(|prompt's staging area|expert cache: [0-9]+ of" "$O/op.log" || true
     if grep -qE "^op_profile: a generated token \(1 tokens\):.*device-timed [0-9.]*[1-9][0-9.]* ms" "$O/op.log" &&
@@ -55,7 +57,7 @@ fi
 step "3. rocprofv3 kernel trace"
 if (eval "$(command -v ollama >/dev/null && ollama dualbuf-rocm-env 2>/dev/null)"; DUALBUF_ROCM_ENV=keep \
         "$T/rocprofv3.sh" --kernel-trace --output-format csv -d "$O/rocprof" -- \
-        "$T/llama-bench.sh" -m "$M" -ngl 99 -p 0 -n 4 -r 1) >"$O/rocprof.log" 2>&1 &&
+        "$T/llama-bench.sh" -m "$M" -ngl 99 -lm none -p 0 -n 4 -r 1) >"$O/rocprof.log" 2>&1 &&
         python3 "$T/rocprof-summary.py" "$O/rocprof" --tokens 5 --top 10 >"$O/rocprof-summary.txt" 2>&1; then
     head -30 "$O/rocprof-summary.txt"
     ok "rocprofv3 traced the kernels"
