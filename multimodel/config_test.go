@@ -84,31 +84,33 @@ func TestParseEmptyNeedsDefault(t *testing.T) {
 func TestParseErrors(t *testing.T) {
 	// every case has a default section, so the error is the one named
 	cases := map[string]struct{ body, want string }{
-		"unknown key":        {"default:\n  dual_bufer: true\n", "dual_bufer"},
-		"bad on_busy":        {"default: {}\nmodels:\n  a:b:\n    on_busy: later\n", "on_busy"},
-		"unknown device":     {"default: {}\nmodels:\n  a:b:\n    devices: [gpu9]\n", "unknown device \"gpu9\""},
-		"cpu not declared":   {"default:\n  devices: [cpu]\n", "unknown device \"cpu\""},
-		"bad backend":        {"default: {}\ndevices:\n  g: { backend: opencl, match: x }\n", "unknown backend"},
-		"no backend":         {"default: {}\ndevices:\n  g: { match: x }\n", "backend: missing"},
-		"no match":           {"default: {}\ndevices:\n  g: { backend: rocm }\n", "match: missing"},
-		"bad kv type":        {"default:\n  kv_type: q3_k\n", "kv_type"},
-		"zones number":       {"default:\n  zones: 4\n", "zones"},
-		"bad duration":       {"default:\n  keep_alive: soon\n", "invalid duration"},
-		"max_running zero":   {"default: {}\ndevices:\n  cpu: { backend: cpu, max_running: 0 }\n", "max_running"},
-		"negative reserve":   {"default: {}\ndevices:\n  g: { backend: rocm, match: x, reserve_mib: -1 }\n", "reserve_mib"},
-		"bad keep_in_ram":    {"default: {}\nswap:\n  keep_in_ram: disk\n", "keep_in_ram"},
-		"bad ram_limit":      {"default: {}\nram_limit: lots\n", "ram_limit"},
-		"bad fa":             {"default:\n  flash_attention: maybe\n", "flash_attention"},
-		"yaml syntax":        {"default: [\n", "yaml"},
-		"cpu other backend":  {"default: {}\ndevices:\n  cpu: { backend: rocm, match: x }\n", "devices.cpu.backend"},
-		"cpu with match":     {"default: {}\ndevices:\n  cpu: { backend: cpu, match: x }\n", "devices.cpu.match"},
-		"cpu backend elsewh": {"default: {}\ndevices:\n  host: { backend: cpu }\n", "entry named cpu only"},
-		"device twice":       {"default: {}\ndevices:\n  g: { backend: rocm, match: x }\nmodels:\n  a:b:\n    devices: [g, g]\n", "listed twice"},
-		"no default":         {"devices:\n  cpu: { backend: cpu }\n", "default: missing"},
-		"old defaults name":  {"default: {}\ndefaults:\n  threads: 2\n", "called default now"},
-		"duplicate model":    {"default: {}\nmodels:\n  a:b: {}\n  a:b: {}\n", "already defined"},
-		"bad gfx_override":   {"default: {}\ndevices:\n  g: { backend: rocm, match: x, gfx_override: gfx1030 }\n", "is not a gfx version"},
-		"gfx_override vk":    {"default: {}\ndevices:\n  g: { backend: vulkan, match: x, gfx_override: 10.3.0 }\n", "only a rocm device"},
+		"unknown key":            {"default:\n  dual_bufer: true\n", "dual_bufer"},
+		"bad on_busy":            {"default: {}\nmodels:\n  a:b:\n    on_busy: later\n", "on_busy"},
+		"unknown device":         {"default: {}\nmodels:\n  a:b:\n    devices: [gpu9]\n", "unknown device \"gpu9\""},
+		"cpu not declared":       {"default:\n  devices: [cpu]\n", "unknown device \"cpu\""},
+		"bad backend":            {"default: {}\ndevices:\n  g: { backend: opencl, match: x }\n", "unknown backend"},
+		"no backend":             {"default: {}\ndevices:\n  g: { match: x }\n", "backend: missing"},
+		"no match":               {"default: {}\ndevices:\n  g: { backend: rocm }\n", "match: missing"},
+		"bad kv type":            {"default:\n  kv_type: q3_k\n", "kv_type"},
+		"zones number":           {"default:\n  zones: 4\n", "zones"},
+		"bad duration":           {"default:\n  keep_alive: soon\n", "invalid duration"},
+		"max_running zero":       {"default: {}\ndevices:\n  cpu: { backend: cpu, max_running: 0 }\n", "max_running"},
+		"negative reserve":       {"default: {}\ndevices:\n  g: { backend: rocm, match: x, reserve_mib: -1 }\n", "reserve_mib"},
+		"negative cache reserve": {"default: {}\ndevices:\n  g: { backend: rocm, match: x, cache_reserve_mib: -1 }\n", "cache_reserve_mib"},
+		"cpu cache reserve":      {"default: {}\ndevices:\n  cpu: { backend: cpu, cache_reserve_mib: 512 }\n", "only a GPU"},
+		"bad keep_in_ram":        {"default: {}\nswap:\n  keep_in_ram: disk\n", "keep_in_ram"},
+		"bad ram_limit":          {"default: {}\nram_limit: lots\n", "ram_limit"},
+		"bad fa":                 {"default:\n  flash_attention: maybe\n", "flash_attention"},
+		"yaml syntax":            {"default: [\n", "yaml"},
+		"cpu other backend":      {"default: {}\ndevices:\n  cpu: { backend: rocm, match: x }\n", "devices.cpu.backend"},
+		"cpu with match":         {"default: {}\ndevices:\n  cpu: { backend: cpu, match: x }\n", "devices.cpu.match"},
+		"cpu backend elsewh":     {"default: {}\ndevices:\n  host: { backend: cpu }\n", "entry named cpu only"},
+		"device twice":           {"default: {}\ndevices:\n  g: { backend: rocm, match: x }\nmodels:\n  a:b:\n    devices: [g, g]\n", "listed twice"},
+		"no default":             {"devices:\n  cpu: { backend: cpu }\n", "default: missing"},
+		"old defaults name":      {"default: {}\ndefaults:\n  threads: 2\n", "called default now"},
+		"duplicate model":        {"default: {}\nmodels:\n  a:b: {}\n  a:b: {}\n", "already defined"},
+		"bad gfx_override":       {"default: {}\ndevices:\n  g: { backend: rocm, match: x, gfx_override: gfx1030 }\n", "is not a gfx version"},
+		"gfx_override vk":        {"default: {}\ndevices:\n  g: { backend: vulkan, match: x, gfx_override: 10.3.0 }\n", "only a rocm device"},
 	}
 	for name, tc := range cases {
 		_, err := Parse([]byte(tc.body))
@@ -198,7 +200,21 @@ func TestReserve(t *testing.T) {
 	if got := r.RAMReserve(100 << 30); got != 2048<<20 {
 		t.Fatalf("cpu override: %d", got)
 	}
+	// cache_reserve_mib: the expert cache's reserve of a GPU, none by default
+	if _, ok := c.GPUCacheReserveMiB("gpu0"); ok {
+		t.Fatal("gpu0 has no cache_reserve_mib")
+	}
+	cr := mustParse(t, "default: {}\ndevices:\n  gpu0: { backend: rocm, match: x, cache_reserve_mib: 768 }\n")
+	if mib, ok := cr.GPUCacheReserveMiB("gpu0"); !ok || mib != 768 {
+		t.Fatalf("gpu0 cache reserve: %d %v", mib, ok)
+	}
+	if _, ok := cr.GPUCacheReserveMiB("cpu"); ok {
+		t.Fatal("the cpu has no cache reserve")
+	}
 	var none *Config
+	if _, ok := none.GPUCacheReserveMiB("gpu0"); ok {
+		t.Fatal("nil config: a cache reserve")
+	}
 	if _, ok := none.GPUReserveMiB("gpu0"); ok || none.RAMReserve(8<<30) != 1<<30 {
 		t.Fatal("nil config")
 	}

@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 012e96cba") {
-		t.Fatal("patch 003: the header does not name the fork commit 012e96cba")
+	if !strings.Contains(header, "dual-buffer 2ae30ec3c") {
+		t.Fatal("patch 003: the header does not name the fork commit 2ae30ec3c")
 	}
 }
 
@@ -843,8 +843,9 @@ func TestDualbufPatchExpertCacheSkip(t *testing.T) {
 // banks (mul_mat_id with -1 on CUDA/HIP), the small compute buffer in generation, the token's ops without the cache
 func TestDualbufPatchExpertCacheStream(t *testing.T) {
 	for file, wants := range map[string][]string{
-		"ggml/include/ggml.h":             {"GGML_OP_HOST_SEND,", "struct ggml_host_xchg {", "GGML_API void ggml_mul_mat_id_set_skips(struct ggml_tensor * a);"},
-		"ggml/src/ggml-cuda/hostx.cu":     {"static __global__ void k_host_recv(const hx_recv_args a) {", "hipHostMallocCoherent", "GGML_HOST_XCHG_TIMEOUT_MS"},
+		"ggml/include/ggml.h": {"GGML_OP_HOST_SEND,", "struct ggml_host_xchg {", "GGML_API void ggml_mul_mat_id_set_skips(struct ggml_tensor * a);"},
+		"ggml/src/ggml-cuda/hostx.cu": {"static __global__ void k_host_wait(const hx_recv_args a) {", "k_host_wait<<<1, 32, 0, ctx.stream()>>>(a);",
+			"__builtin_amdgcn_s_sleep(127);", "hipHostMallocCoherent", "GGML_HOST_XCHG_TIMEOUT_MS"},
 		"ggml/src/ggml-cuda/mmq.cu":       {"const bool skips = ggml_mul_mat_id_get_skips(dst);"},
 		"ggml/src/ggml-cuda/ggml-cuda.cu": {"ggml_backend_get_op_counts", "ggml_backend_host_xchg_alloc", "case GGML_OP_HOST_RECV:"},
 		"ggml/src/ggml-cuda/add-id.cu":    {"if (i11 < 0) {"},
@@ -853,7 +854,27 @@ func TestDualbufPatchExpertCacheStream(t *testing.T) {
 		"src/llama-graph.cpp": {"ggml_host_send(ctx0, x_c, ids_cpu, w_c, n_cpu, &ec->xsend);", "ggml_backend_sched_split_before(sched, t);"},
 		"src/llama-context.cpp": {"void llama_context::ecache_compute_mode(uint32_t n_tokens) {", `"LLAMA_EXPERT_CACHE_GEN_BUFFER"`,
 			"the prompt's op offload:", "ecache->stream_begin(res->ec_stream, cparams.n_threads);"},
-		"tests/test-expert-cache.cpp": {"the prompt's old path from the banks", "the split path (LLAMA_EXPERT_CACHE_EXEC=split)"},
+		"tests/test-expert-cache.cpp": {"the prompt's old path from the banks", "the split path (the default)"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 155 (fork DECISIONS 76): the helper's own thread pool, the split path the default, the cache's VRAM reserve, the
+// device tables after a resize, a prompt's shrink by whole layers
+func TestDualbufPatchExpertCacheReserve(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-expert-cache.h": {"bool        stream    = false;", "size_t      reserve_bytes = 0;", "bool whole = false"},
+		"src/llama-expert-cache.cpp": {`ec_env("LLAMA_EXPERT_CACHE_RESERVE_MIB")`, `p.stream   = strcmp(v, "stream") == 0;`, `"ggml_threadpool_new"`,
+			"pool_set(hcpu, np);", "L.h_slot_neg[e] < 0", "dropped whole", "left free for other users of"},
+		"src/llama-context.cpp": {"ecache->resize((size_t) target, why, ecache_prompt);", "the reserve for the device's other users",
+			"zones_headroom - zones_ecache_keep - (int64_t) ecache->reserve()"},
+		"tests/test-expert-cache.cpp": {"(a pool of its own)", "layers dropped whole, 0 MiB uploaded"},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

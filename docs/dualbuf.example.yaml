@@ -29,6 +29,8 @@ devices:
     match: "<PCI_ADDR>"      # e.g. 0000:aa:00.0
     max_running: 1           # models running on it at once
     # reserve_mib: 1024      # VRAM kept free on this GPU (fit, auto zones); default: LLAMA_ARG_FIT_TARGET
+    # cache_reserve_mib: 512 # VRAM the expert cache of the MoE models leaves free on top of reserve_mib, for the
+                             # card's other users; default: LLAMA_EXPERT_CACHE_RESERVE_MIB, else 0
     # gfx_override: "10.3.0" # rocm only: the gfx version the ROCm runtime uses for this card only (what
                              # HSA_OVERRIDE_GFX_VERSION does for every card; with a config that variable is ignored).
                              # It goes to the ROCm runtime as HSA_OVERRIDE_GFX_VERSION_<the card's KFD node>.

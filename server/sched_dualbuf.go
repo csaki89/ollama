@@ -411,6 +411,11 @@ func (s *Scheduler) dualbufServerConfig(req *LlmRequest, config *llm.LlamaServer
 		config.ExtraEnv["LLAMA_ARG_FIT_TARGET"] = strconv.Itoa(mib)
 		slog.Info("dualbuf: device VRAM reserve", "model", db.eff.Model, "device", db.placement, "reserve_mib", mib)
 	}
+	// cache_reserve_mib of the GPU: the expert cache leaves it free for the card's other users
+	if mib, ok := db.cfg.GPUCacheReserveMiB(db.placement); ok {
+		config.ExtraEnv["LLAMA_EXPERT_CACHE_RESERVE_MIB"] = strconv.Itoa(mib)
+		slog.Info("dualbuf: expert cache VRAM reserve", "model", db.eff.Model, "device", db.placement, "cache_reserve_mib", mib)
+	}
 	config.ArgOverrides = db.launch.Args
 	config.KVCacheType = db.launch.KVType
 	config.ExtraDevices = db.extraGPUs

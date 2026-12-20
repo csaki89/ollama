@@ -297,7 +297,7 @@ Ezekből dönthető el, melyik gyorsítás éri meg a legtöbbet.
 A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) alapján a fenti 1. és 2. pont helyett egy saját cache készült. A `mul_mat_id` kettévágása nem kell hozzá, mert az upstream CPU-kernel a -1 azonosítót kihagyja. A tenzorok átrendezése sem kell, mert a GPU-oldal slotokkal dolgozik.
 
 - **Elhelyezés:** MoE-nél minden expert a RAM-ban (`CPU_REPACK` + rögzített dual-buffer másolat), a többi a GPU-n. A szabad VRAM a cache-é, rétegenként saját bankokkal; a rétegek slotszáma a számlálók szerint eltérhet.
-- **Generálás** (legfeljebb 31 tokenes ubatch): rétegenként a cache-elt expertek a GPU-n, a többi a CPU-n, egyszerre. A stream úton (alap, DECISIONS 154) a GPU a tokent egy splitben futtatja: a CPU-oldal bemeneteit host-memóriába írja, a cache segédszála számol, a GPU a saját sorában vár az eredményre (host-szinkron és split nélkül; ha minden választás cache-elt, nem vár). A split úton (`LLAMA_EXPERT_CACHE_EXEC=split`) rétegenként egy GPU→CPU szinkron van.
+- **Generálás** (legfeljebb 31 tokenes ubatch): rétegenként a cache-elt expertek a GPU-n, a többi a CPU-n, egyszerre. A split úton (alap) rétegenként egy GPU→CPU szinkron van. A stream úton (`LLAMA_EXPERT_CACHE_EXEC=stream`, DECISIONS 154–155) a GPU a tokent egy splitben futtatja: a CPU-oldal bemeneteit host-memóriába írja, a cache segédszála (saját szálkészlettel) számol, a GPU a saját sorában, egyetlen alvó munkacsoporttal vár az eredményre (host-szinkron és split nélkül; ha minden választás cache-elt, nem vár).
 - **Prefill:** a régi dual-buffer út; a cache-elt experteket a bankokból olvassa, csak a többit tölti fel.
 - **Számítási puffer:** generáláskor csak kis batchekre, a felszabaduló hely a cache-é; a következő prompt előtt visszakerül.
 - **Tartalom:** felejtő számlálók; ablakonként legfeljebb néhány csere rétegenként, a feltöltés külön stream-en. A statisztika modellenként fájlba mentődik, és betöltéskor ebből indul a cache.
@@ -322,11 +322,14 @@ A trace mérése (rétegen belüli melegség és ablakonkénti alkalmazkodás) a
 | `LLAMA_EXPERT_CACHE_OVERLAP` | `1` | `0`: a GPU-oldal a routerrel egy splitben, a CPU-oldal utána (MoE-rétegenként egy split kevesebb, átfedés nélkül) |
 | `LLAMA_EXPERT_CACHE_PREFILL` | `0` | `1`: a prompt nagy batch-ei a vegyes úton, ha a várt találat elég (a mérés szerint lassabb) |
 | `LLAMA_EXPERT_CACHE_PREFILL_MIN_HIT` | `0.8` | a prompt nagy batch-ei a vegyes úton, ha a számlálók szerint várt találat legalább ennyi |
-| `LLAMA_EXPERT_CACHE_CPU_THREADS` | `0` | a CPU-oldal szálai generáláskor (0: a kontextus szálai; a stream úton a segédszál CPU-backendje) |
-| `LLAMA_EXPERT_CACHE_EXEC` | `stream` | `split`: a vegyes rétegek az ütemező splitjeivel, rétegenként szinkronnal (A/B) |
+| `LLAMA_EXPERT_CACHE_CPU_THREADS` | `0` | a CPU-oldal szálai generáláskor (0: a kontextus szálai; a stream úton a segédszál saját készlete) |
+| `LLAMA_EXPERT_CACHE_EXEC` | `split` | `stream`: a GPU egy folyamban számol, a CPU-oldal a segédszálon (mérésre) |
+| `LLAMA_EXPERT_CACHE_RESERVE_MIB` | `0` | ennyi VRAM-ot a cache a zónák margóján (fit-cél) felül szabadon hagy a kártya többi felhasználójának; multimodel-konfigban: a GPU-eszköz `cache_reserve_mib` mezője |
 | `LLAMA_EXPERT_CACHE_PROMPT_BANKS` | `1` | `0`: a prompt régi útja a cache-elt experteket a feltöltésbe másolja (A/B) |
 | `LLAMA_EXPERT_CACHE_GEN_BUFFER` | `1` | `0`: generáláskor is a prompt nagy számítási puffere |
 | `GGML_HOST_XCHG_TIMEOUT_MS` | `5000` | a GPU várakozásának korlátja a stream úton (lejártakor hibanapló és a split út) |
+
+**Tartalék, átméretezések** (DECISIONS 155): a keret sora `zones: device memory budget … (free …, margin …; the expert cache leaves R MiB more free)`; a kérés összesítője után `resizes: N in t ms, U MiB uploaded; R MiB left free for other users of the device`. A prompt alatti zsugorítás egész rétegeket ad le: `resize: expert cache: … L layers dropped whole, 0 MiB uploaded, …`. A stream út segédszála: `the stream path's helper computes with N threads (a pool of its own)`.
 
 **Naplósorok** (`docker logs`, a llama-server sorai):
 - `expert cache: N of M MoE layers, E experts each, X MiB per expert, all experts Y MiB; window ..., decay ..., swaps per layer and window, adapt on|off, swaps on a copy stream|on the compute stream; statistics <fájl> (loaded, W windows | none yet)`: induláskor;

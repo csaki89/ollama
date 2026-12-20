@@ -50,6 +50,9 @@ type Device struct {
 	// ReserveMiB: on a GPU the VRAM kept free on it (the llama-server fit target, also the zones' margin; default
 	// LLAMA_ARG_FIT_TARGET); on the CPU the reserve of the whole RAM budget (default max(1 GiB, 5% of the limit))
 	ReserveMiB *int `yaml:"reserve_mib"`
+	// CacheReserveMiB (GPU only): VRAM the expert cache of the MoE models placed on this GPU leaves free for the card's
+	// other users (a compositor, a video encoder), on top of reserve_mib (LLAMA_EXPERT_CACHE_RESERVE_MIB of the llama-server)
+	CacheReserveMiB *int `yaml:"cache_reserve_mib"`
 	// GFXOverride (rocm only): the gfx version the ROCm runtime uses for this card (what HSA_OVERRIDE_GFX_VERSION does
 	// for every card), e.g. "10.3.0"; it applies to this card only. With a config the global variable does not apply.
 	GFXOverride string `yaml:"gfx_override"`
@@ -224,6 +227,12 @@ func (c *Config) validate() error {
 		if d.ReserveMiB != nil && *d.ReserveMiB < 0 {
 			errs = append(errs, fmt.Errorf("devices.%s.reserve_mib: must not be negative", name))
 		}
+		if d.CacheReserveMiB != nil && *d.CacheReserveMiB < 0 {
+			errs = append(errs, fmt.Errorf("devices.%s.cache_reserve_mib: must not be negative", name))
+		}
+		if d.CacheReserveMiB != nil && (name == DeviceCPU || strings.EqualFold(d.Backend, BackendCPU)) {
+			errs = append(errs, fmt.Errorf("devices.%s.cache_reserve_mib: only a GPU has one", name))
+		}
 		cpu := strings.EqualFold(d.Backend, BackendCPU)
 		if name == DeviceCPU || cpu {
 			switch {
@@ -370,6 +379,18 @@ func (c *Config) GPUReserveMiB(device string) (int, bool) {
 	}
 	if d, ok := c.Devices[device]; ok && d.ReserveMiB != nil {
 		return *d.ReserveMiB, true
+	}
+	return 0, false
+}
+
+// GPUCacheReserveMiB is cache_reserve_mib of a GPU device; false when not set (then LLAMA_EXPERT_CACHE_RESERVE_MIB of the
+// environment, or none, applies) or when the device is the CPU or unknown.
+func (c *Config) GPUCacheReserveMiB(device string) (int, bool) {
+	if c == nil || device == "" || device == DeviceCPU {
+		return 0, false
+	}
+	if d, ok := c.Devices[device]; ok && d.CacheReserveMiB != nil {
+		return *d.CacheReserveMiB, true
 	}
 	return 0, false
 }
