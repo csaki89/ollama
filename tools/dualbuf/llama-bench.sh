@@ -5,7 +5,7 @@
 # HSA_OVERRIDE_GFX_VERSION is dropped, and only the config's cards are visible. Every argument goes to llama-bench, e.g.
 #   docker exec <CONTAINER> /usr/lib/ollama/dualbuf-test/llama-bench.sh -m <MODEL.gguf> -p 512 -n 64
 # The model of the app: the blob of its GGUF under <OLLAMA_MODELS>/blobs (ollama show --modelfile <name> names it in FROM).
-# The expert cache as the app places it: LLAMA_BENCH_EXPERT_CACHE=1 with -lm none (a prompt in one ubatch: -b/-ub 4096); the
+# The expert cache as the app places it: LLAMA_BENCH_EXPERT_CACHE=1 with -lm none (a prompt in one ubatch: -b and -ub its size); the
 # cache's other settings from the environment as in the app (LLAMA_EXPERT_CACHE*); an op profile: LLAMA_OP_PROFILE=gen|prompt
 # (LLAMA_OP_PROFILE_SKIP=1 leaves the warmup out).
 # DUALBUF_ROCM_ENV=keep: the environment as given (no discovery). The run stops if llama-bench sees no ROCm device (it would

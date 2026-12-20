@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 160c0368c") {
-		t.Fatal("patch 003: the header does not name the fork commit 160c0368c")
+	if !strings.Contains(header, "dual-buffer 905ffca85") {
+		t.Fatal("patch 003: the header does not name the fork commit 905ffca85")
 	}
 }
 
@@ -901,9 +901,29 @@ func TestDualbufPatchPromptStageAndProfile(t *testing.T) {
 			"ggml_backend_sched_compute_op_timed", `"ggml_backend_op_timing_get"`},
 		"ggml/src/ggml-cuda/ggml-cuda.cu":   {"ggml_cuda_op_timing_event", "cudaEventElapsedTime(&ms", `"ggml_backend_op_timing_set"`},
 		"ggml/src/ggml-cuda/vendors/hip.h":  {"#define cudaEventCreate hipEventCreate", "#define cudaEventElapsedTime hipEventElapsedTime"},
-		"common/common.cpp":                 {`getenv("LLAMA_EXPERT_CACHE_PROMPT_UBATCH")`, "cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED"},
+		"common/common.cpp":                 {"common_expert_cache_prompt_batch(params, cparams);"},
 		"tools/llama-bench/llama-bench.cpp": {`getenv("LLAMA_BENCH_EXPERT_CACHE")`, "mparams.dual_buffer           = true;"},
 		"tests/test-expert-cache.cpp":       {"static void test_stage(", "op_profile: a prompt batch (48 tokens):"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 157 (fork DECISIONS 78): llama-bench shows the cache's and the op profile's lines without -v, the runtime
+// temporaries in the zones' budget, the prompt in one ubatch while the device memory allows
+func TestDualbufPatchPromptUbatchAndTemporaries(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-context.cpp": {"void llama_context::ecache_prompt_ubatch(uint32_t n_tokens) {", `getenv("LLAMA_EXPERT_CACHE_PROMPT_UBATCH")`,
+			`getenv("LLAMA_EXPERT_CACHE_PROMPT_ADAPT")`, "the prompt of %u tokens in ubatches of %u tokens", `"ggml_backend_dev_pool_memory"`,
+			"LLAMA_RT_RESERVE_MIB", "mctx = memory->init_batch(*balloc, ub_split(), embd_all);", "the runtime temporaries: the pools hold"},
+		"ggml/src/ggml-cuda/ggml-cuda.cu":   {"ggml_cuda_pool_dev_add(device, (int64_t) look_ahead_size);", "ggml_backend_cuda_dev_pool_memory"},
+		"tools/llama-bench/llama-bench.cpp": {`strstr(text, "op_profile:")`, "llama_expert_cache_report(ctx, idx, run);"},
+		"tests/test-expert-cache.cpp":       {"static void test_prompt_ubatch(", "; no room for 768: "},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

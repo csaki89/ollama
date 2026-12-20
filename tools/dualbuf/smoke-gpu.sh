@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The GPU smoke test of the image (docs/DECISIONS.md 156), on the machine with the card, in the running app container:
 #   docker exec <CONTAINER> /usr/lib/ollama/dualbuf-test/smoke-gpu.sh -m <MODEL.gguf>
-# 1. llama-bench in the runner's ROCm environment (llama-bench.sh: the config's per-card gfx override) on the ROCm device: a
-#    short prompt and generation, both measured (t/s > 0) on a ROCm backend;
+# 1. llama-bench in the runner's ROCm environment (llama-bench.sh: the config's per-card gfx override) on the ROCm device, the
+#    size the app runs: a 3000-token prompt in one ubatch and a generation, both measured (t/s > 0) on a ROCm backend, no
+#    out-of-memory, the expert cache on (its size and the generation's path in the run's summary), the prompt staged in one
+#    ubatch;
 # 2. the op profile of a generated token and a prompt batch (the expert cache on as in the app): the ops timed on the device;
 # 3. rocprofv3: a kernel trace of a short generation, summarized by kernel category.
 # Exit 0 if every step passed. Every step places the model as the app does (LLAMA_BENCH_EXPERT_CACHE=1, -lm none: a MoE model's
@@ -24,9 +26,22 @@ step() { echo "== $1"; }
 ok()   { echo "PASS: $1"; }
 bad()  { echo "FAIL: $1"; fail=1; }
 
-step "1. llama-bench on the ROCm device"
-if "$T/llama-bench.sh" -m "$M" -ngl 99 -lm none -p 64 -n 16 -r 1 -o json >"$O/bench.json" 2>"$O/bench.err"; then
-    grep -E "llama-bench.sh:" "$O/bench.err" || true
+step "1. llama-bench on the ROCm device (a 3000-token prompt in one ubatch, the expert cache)"
+if "$T/llama-bench.sh" -m "$M" -ngl 99 -lm none -p 3000 -n 16 -b 3000 -ub 3000 -r 1 -o json >"$O/bench.json" 2>"$O/bench.err"; then
+    grep -E "llama-bench.sh:|expert cache: [0-9]+ of|expert cache: off|the prompt of|prompt's staging area" "$O/bench.err" || true
+    grep -E "summary:" "$O/bench.err" | tail -2 | sed -e 's/^.*summary: /  summary: /' | cut -c1-400
+    if grep -qE "expert cache: [0-9]+ of [0-9]+ MoE layers" "$O/bench.err" && ! grep -q "expert cache: off" "$O/bench.err" &&
+       grep -qE "summary: .*cache [1-9][0-9]* MiB; generation on the (split|stream) path" "$O/bench.err"; then
+        ok "the expert cache is on"
+    else
+        bad "the expert cache is not on ($O/bench.err)"
+    fi
+    if grep -qE "the prompt of 3000 tokens in ubatches of 3000 tokens \(1 ubatches" "$O/bench.err" &&
+       grep -qE "3000 tokens staged in 1 ubatches" "$O/bench.err"; then
+        ok "the prompt staged in one ubatch"
+    else
+        bad "the prompt was not staged in one ubatch ($O/bench.err)"
+    fi
     if python3 - "$O/bench.json" <<'EOF'
 import json, sys
 runs = json.load(open(sys.argv[1]))
@@ -37,7 +52,7 @@ sys.exit(0 if len(good) == len(runs) == 2 else 1)
 EOF
     then ok "llama-bench measured on ROCm"; else bad "llama-bench: not two measured ROCm runs ($O/bench.json)"; fi
 else
-    tail -20 "$O/bench.err"; bad "llama-bench did not run"
+    grep -iE "out of memory|error" "$O/bench.err" | head -5; tail -20 "$O/bench.err"; bad "llama-bench did not run"
 fi
 
 step "2. the op profile (a generated token, a prompt batch)"

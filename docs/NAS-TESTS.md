@@ -162,3 +162,10 @@ A modellek blobja: `ollama show --modelfile <név>` FROM sora (`<OLLAMA_MODELS>/
 3. **Az alkalmazás:** `LLAMA_OP_PROFILE=gen,prompt` a compose környezetében (mérő mód; utána ki): egy 3k-s prompt kéréssel; a naplóból a `op_profile:`, `expert_cache: ... summary:` (a `tokens staged in 1 ubatches ... 1.00 x` rész), `the prompt in ubatches of`, `the prompt's staging area` sorok, és az Ollama `prompt eval rate` / `eval rate` értékei split és stream úton.
 4. **Alapút és regresszió:** qwen3-coder:30b, gpt-oss:20b, Qwen3.6: rövid és 2k-s prompt, generálás 256 token, `LLAMA_EXPERT_CACHE_EXEC=stream`-mel és anélkül (az összesítő sorok és a sebességek); egy park/unpark és egy move (NAS-TESTS 10.), a VMM-es K/V naplósorai.
 5. **Mit küldj vissza:** a 2. pont két kimenetét, a 3–4. pont összesítő sorait és sebességeit.
+
+## 20. A 157-es build: profil, out of memory nélküli 3k-s és hosszú prompt, egyszeri feltöltés (DECISIONS 157) (45 perc)
+Mint a 19. pont, kézi `HSA_OVERRIDE_GFX_VERSION` nélkül, a modellek blobjával.
+1. **Smoke:** `smoke-gpu.sh -m <Qwen3.6 blob>` → mindhárom lépés `PASS`, a végén `smoke-gpu: PASS` (1. lépés: 3000 tokenes prompt egy ubatchben, expert cache be, nincs out of memory; 2. lépés: eszközidős op profile; 3. lépés: rocprofv3).
+2. **Profil:** `profile.sh -m <Qwen3.6 blob> -n 32 -p 3000`, majd ugyanez `LLAMA_EXPERT_CACHE_EXEC=stream`-mel; vissza a `/tmp/dualbuf-profile` két `op-*.log` és `rocprof-*` kimenete (`op_profile:`, `summary:`, `rocprof-summary` sorok).
+3. **Az alkalmazás:** `LLAMA_OP_PROFILE=gen,prompt` a compose környezetében (mérő mód, utána ki); egy 3k-s, egy 4096 tokenes és egy kb. 12k tokenes prompt split és stream úton. A naplóból: `the prompt of N tokens in ubatches of U tokens (K ubatches; ...)`, `summary: ... prompt: N tokens staged in K ubatches (... = X x the uncached experts' ...)`, `the runtime temporaries: the pools hold`, `op_profile:`; az Ollama `prompt eval rate` és `eval rate` értékei; `out of memory` / `ROCm error` nem lehet.
+4. **Regresszió:** qwen3-coder:30b és gpt-oss:20b sebessége split és stream úton; park/unpark, move, VMM-es K/V (NAS-TESTS 10.).
