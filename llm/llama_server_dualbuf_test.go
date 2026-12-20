@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 2ae30ec3c") {
-		t.Fatal("patch 003: the header does not name the fork commit 2ae30ec3c")
+	if !strings.Contains(header, "dual-buffer 160c0368c") {
+		t.Fatal("patch 003: the header does not name the fork commit 160c0368c")
 	}
 }
 
@@ -875,6 +875,35 @@ func TestDualbufPatchExpertCacheReserve(t *testing.T) {
 		"src/llama-context.cpp": {"ecache->resize((size_t) target, why, ecache_prompt);", "the reserve for the device's other users",
 			"zones_headroom - zones_ecache_keep - (int64_t) ecache->reserve()"},
 		"tests/test-expert-cache.cpp": {"(a pool of its own)", "layers dropped whole, 0 MiB uploaded"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 156 (fork DECISIONS 77): the prompt's staging area (the uncached experts once per ubatch on the copy stream, the
+// scheduler's split callback), the prompt in one ubatch, the op profile (every op timed by events on CUDA/HIP), llama-bench
+// with the expert cache
+func TestDualbufPatchPromptStageAndProfile(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-expert-cache.cpp": {`ec_env("LLAMA_EXPERT_CACHE_PROMPT_STAGE")`, "the prompt's staging area: %d slots of",
+			"ggml_backend_event_wait(copy_backend, s_ev_free[s]);", "ggml_backend_event_wait(dev_backend, s_ev_up[",
+			"each uncached one uploaded once per", "no id readback"},
+		"src/llama-graph.cpp": {`"ffn_moe_stage_"`, "res->ec_stage.push_back(il);"},
+		"src/llama-context.cpp": {"ggml_backend_sched_set_split_callback(sched.get(), ecache ? sched_split_stage : nullptr, this);",
+			"ecache_stage_step(n_tokens_all);", `getenv("LLAMA_OP_PROFILE")`, "op_profile: %s (%u tokens)",
+			"the prompt's staging area freed"},
+		"ggml/src/ggml-backend.cpp": {"sched->callback_split(split_backend, &split->graph, split_id, sched->callback_split_user_data);",
+			"ggml_backend_sched_compute_op_timed", `"ggml_backend_op_timing_get"`},
+		"ggml/src/ggml-cuda/ggml-cuda.cu":   {"ggml_cuda_op_timing_event", "cudaEventElapsedTime(&ms", `"ggml_backend_op_timing_set"`},
+		"ggml/src/ggml-cuda/vendors/hip.h":  {"#define cudaEventCreate hipEventCreate", "#define cudaEventElapsedTime hipEventElapsedTime"},
+		"common/common.cpp":                 {`getenv("LLAMA_EXPERT_CACHE_PROMPT_UBATCH")`, "cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED"},
+		"tools/llama-bench/llama-bench.cpp": {`getenv("LLAMA_BENCH_EXPERT_CACHE")`, "mparams.dual_buffer           = true;"},
+		"tests/test-expert-cache.cpp":       {"static void test_stage(", "op_profile: a prompt batch (48 tokens):"},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

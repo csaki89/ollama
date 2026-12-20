@@ -2764,6 +2764,23 @@ func NewCLI() *cobra.Command {
 	}
 	gpuDiscoverCmd.Flags().StringArrayVar(&gpuDiscoverLibDirs, "lib-dir", nil, "Ollama runtime library directory")
 
+	// dual-buffer fork: the ROCm environment a runner gets (the config's per-card gfx overrides, the visible cards), as shell
+	// export lines for a tool started by hand (tools/dualbuf/llama-bench.sh); the discovery's log goes to stderr
+	dualbufROCmEnvCmd := &cobra.Command{
+		Use:    "dualbuf-rocm-env",
+		Hidden: true,
+		Args:   cobra.ExactArgs(0),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			env, unset, from, err := discover.DualbufROCmRunnerEnv(cmd.Context())
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "dualbuf-rocm-env: %s\n", from)
+			fmt.Print(discover.DualbufShellEnv(env, unset))
+			return nil
+		},
+	}
+
 	envVars := envconfig.AsMap()
 
 	envs := []envconfig.EnvVar{envVars["OLLAMA_HOST"]}
@@ -2831,6 +2848,7 @@ func NewCLI() *cobra.Command {
 		deleteCmd,
 		runnerCmd,
 		gpuDiscoverCmd,
+		dualbufROCmEnvCmd,
 		launch.LaunchCmd(checkServerHeartbeat, runInteractiveTUI),
 	)
 

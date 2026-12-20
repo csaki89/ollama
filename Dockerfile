@@ -238,7 +238,8 @@ COPY LLAMA_CPP_VERSION .
 COPY llama/server llama/server
 COPY llama/compat llama/compat
 COPY cmake cmake
-COPY tools/dualbuf/vmm-stress.cpp tools/dualbuf/vmm-stress-impl.cpp tools/dualbuf/vmm-stress.sh tools/dualbuf/rocprofv3.sh tools/dualbuf/llama-bench.sh tools/dualbuf/
+COPY tools/dualbuf/vmm-stress.cpp tools/dualbuf/vmm-stress-impl.cpp tools/dualbuf/vmm-stress.sh tools/dualbuf/rocprofv3.sh tools/dualbuf/llama-bench.sh \
+     tools/dualbuf/profile.sh tools/dualbuf/smoke-gpu.sh tools/dualbuf/rocprof-summary.py tools/dualbuf/
 RUN --mount=type=cache,target=/root/.ccache \
     set -e; \
     cmake -S llama/server --preset rocm_v10_linux ${LLAMA_SERVER_ROCM_CMAKE_ARGS}; \
@@ -253,12 +254,15 @@ RUN --mount=type=cache,target=/root/.ccache \
     hipcc -O2 --offload-arch="${ROCM_KEEP_ARCH:-gfx1030}" -o "$T/vmm-stress" tools/dualbuf/vmm-stress.cpp; \
     clang++ -std=c++17 -O2 -I"$INC" -o "$T/vmm-stress-impl" tools/dualbuf/vmm-stress-impl.cpp -L"$GGML" -L"$BASE" -lggml -lggml-base; \
     cp tools/dualbuf/vmm-stress.sh "$T/"; chmod +x "$T/vmm-stress.sh"; \
-    cp tools/dualbuf/rocprofv3.sh tools/dualbuf/llama-bench.sh "$T/"; chmod +x "$T/rocprofv3.sh" "$T/llama-bench.sh"; \
+    for f in rocprofv3.sh llama-bench.sh profile.sh smoke-gpu.sh rocprof-summary.py; do cp "tools/dualbuf/$f" "$T/"; chmod +x "$T/$f"; done; \
     ccache -s || true; \
     rm -rf "$B"
 # dual-buffer fork: rocprofv3 (rocprofiler-sdk of this ROCm, found by its files: the ROCm 10 image is not a set of dpkg packages)
 # under lib/ollama/rocprof in the ROCm layout (bin, lib, libexec, share, the python modules), with the libraries it needs that
 # rocm_v10 does not have; run it with dualbuf-test/rocprofv3.sh
+# A library the loader does not find on that path (the ROCm 10 root keeps its own system libraries under lib/rocm_sysdeps/lib,
+# e.g. librocm_sysdeps_dw.so.1, found by RUNPATH there but not next to a copy) is looked up by name under the ROCm root and
+# copied, until nothing is missing; the build stops if something still is (docs/DECISIONS.md 156)
 RUN set -e; \
     P=$PWD/dist/lib/ollama/rocprof; D=$PWD/dist/lib/ollama/rocm_v10; mkdir -p "$P/lib"; \
     R=$(find -L /opt -path '*/bin/rocprofv3' -type f 2>/dev/null | head -1); \
@@ -281,6 +285,20 @@ RUN set -e; \
             [ -e "$P/lib/$b" ] || [ -e "$D/$b" ] || { cp -L "$dep" "$P/lib/$b"; echo "rocprof: added $b"; }; \
         done; \
     done; \
+    for round in 1 2 3 4 5; do \
+        miss=$(for e in $(find "$P" -type f ! -path '*/python3*' ! -path '*/share/*'); do head -c 4 "$e" | grep -q ELF || continue; \
+            LD_LIBRARY_PATH="$P/lib:$D" ldd "$e" 2>/dev/null | awk '/not found/ { print $1 }'; done | sort -u); \
+        [ -n "$miss" ] || break; \
+        for b in $miss; do \
+            src=$(find -L "$ROOT" /opt/rocm -name "$b" \( -type f -o -type l \) 2>/dev/null | head -1); \
+            if [ -z "$src" ]; then echo "rocprof: $b not found under $ROOT"; continue; fi; \
+            cp -L "$src" "$P/lib/$b"; echo "rocprof: added $b (from $src)"; \
+        done; \
+    done; \
+    bad=0; for e in $(find "$P/bin" "$P/lib" "$P/libexec/rocprofiler-sdk" -type f ! -path '*/python3*' 2>/dev/null); do head -c 4 "$e" | grep -q ELF || continue; \
+        if LD_LIBRARY_PATH="$P/lib:$D" ldd "$e" 2>/dev/null | grep -q "not found"; then \
+            echo "rocprof: $e still misses:"; LD_LIBRARY_PATH="$P/lib:$D" ldd "$e" | grep "not found"; bad=1; fi; \
+    done; test "$bad" = 0; \
     find "$P" -maxdepth 2 | head -40; du -sh "$P"
 # the fixed libhsa-runtime64 (rocr-10-fix) in place of the shipped one; its libraries that are not there yet next to it
 COPY --from=rocr-10-fix /opt/rocr-fix /opt/rocr-fix

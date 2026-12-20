@@ -154,3 +154,11 @@ A 16. pont parancsával (közvetlenül az image-ből indított llama-server, Vul
 4. **Helyesség:** (a) kimenete bájtra azonos a (b)-ével és a korábbi Vulkan-futásokéval (és a ROCm-éval, a 94. döntés szerint).
 5. **Ollamán át** (a multimodel compose, `/dev/kfd`-vel): a Vulkanra tett modell betöltésekor a fenti `compute power state active` sor a llama-server naplójában; a modell kiürítése (keep_alive lejárta) után a `pp_dpm_sclk` visszaesik.
 6. **Polaris-kártya (gfx803), ha Vulkan-eszközként fut:** vagy `compute power state active` (KFD-csomóponttal), vagy `no compute power state: the device has no KFD node ...` (PCIe atomics nélkül); mindkét esetben a modell működik.
+
+## 19. Profil, prompt, generálás (DECISIONS 156) — image a `dual-buffer-0.40.16` 156-os buildje (45 perc)
+A modellek blobja: `ollama show --modelfile <név>` FROM sora (`<OLLAMA_MODELS>/blobs/...`). Minden parancs `docker exec <CONTAINER> ...` alakban, kézi `HSA_OVERRIDE_GFX_VERSION` nélkül.
+1. **Smoke:** `/usr/lib/ollama/dualbuf-test/smoke-gpu.sh -m <Qwen3.6 blob>` → `smoke-gpu: PASS` (a llama-bench `ROCm` backenddel, az op profile `device-timed` > 0 ms, a rocprofv3 kategóriái).
+2. **Profil:** `profile.sh -m <Qwen3.6 blob> -n 32 -p 3000`, majd `LLAMA_EXPERT_CACHE_EXEC=stream profile.sh ...`; mind a két kimenet kell (a `/tmp/dualbuf-profile` tartalma, a `op_profile:` és a `rocprof-summary` sorok).
+3. **Az alkalmazás:** `LLAMA_OP_PROFILE=gen,prompt` a compose környezetében (mérő mód; utána ki): egy 3k-s prompt kéréssel; a naplóból a `op_profile:`, `expert_cache: ... summary:` (a `tokens staged in 1 ubatches ... 1.00 x` rész), `the prompt in ubatches of`, `the prompt's staging area` sorok, és az Ollama `prompt eval rate` / `eval rate` értékei split és stream úton.
+4. **Alapút és regresszió:** qwen3-coder:30b, gpt-oss:20b, Qwen3.6: rövid és 2k-s prompt, generálás 256 token, `LLAMA_EXPERT_CACHE_EXEC=stream`-mel és anélkül (az összesítő sorok és a sebességek); egy park/unpark és egy move (NAS-TESTS 10.), a VMM-es K/V naplósorai.
+5. **Mit küldj vissza:** a 2. pont két kimenetét, a 3–4. pont összesítő sorait és sebességeit.

@@ -156,7 +156,30 @@ jobs:
           docker image inspect "$img" --format 'size: {{.Size}} bytes'
           docker run --rm --entrypoint /bin/ollama "$img" --version
           docker run --rm --entrypoint /bin/sh "$img" -c 'set -e; ls -la /usr/lib/ollama/vulkan; test -f /usr/lib/ollama/vulkan/libggml-vulkan.so; ls /usr/share/vulkan/icd.d/; ls /usr/share/vulkan/icd.d/radeon_icd*.json; test ! -e /usr/lib/ollama/rocm_v7_2; test ! -e /usr/lib/ollama/rocm_v10/libollama-hide-dri.so; test -f /usr/lib/ollama/rocm_v10/libggml-hip.so; test -x /usr/lib/ollama/llama-bench; test -x /usr/lib/ollama/dualbuf-test/llama-bench.sh; test -f /usr/lib/ollama/rocprof/bin/rocprofv3; test -x /usr/lib/ollama/dualbuf-test/rocprofv3.sh; python3 --version'
-          docker run --rm --entrypoint /bin/sh "$img" -c '/usr/lib/ollama/dualbuf-test/llama-bench.sh --help | head -3; /usr/lib/ollama/dualbuf-test/rocprofv3.sh --help 2>&1 | head -5 || true; du -sh /usr/lib/ollama/rocprof'
+          docker run --rm --entrypoint /bin/sh "$img" -c 'DUALBUF_ROCM_ENV=keep DUALBUF_BENCH_ALLOW_CPU=1 /usr/lib/ollama/dualbuf-test/llama-bench.sh --help | head -3; /usr/lib/ollama/dualbuf-test/rocprofv3.sh --help 2>&1 | head -5 || true; du -sh /usr/lib/ollama/rocprof'
+          # the profiling tools (docs/DECISIONS.md 156): the scripts, rocprofv3's libraries (every one found; its tool library
+          # loads into a process: a missing library stops it with "error while loading shared libraries"), the runner's ROCm
+          # environment of `ollama dualbuf-rocm-env` (no card on the runner: it says so, no crash). The GPU part (a real
+          # llama-bench on the card, a profiled run) is dualbuf-test/smoke-gpu.sh on the machine with the card.
+          docker run --rm --entrypoint /bin/bash "$img" -c '
+            set -e
+            T=/usr/lib/ollama/dualbuf-test; P=/usr/lib/ollama/rocprof
+            for f in llama-bench.sh rocprofv3.sh profile.sh smoke-gpu.sh; do test -x "$T/$f"; bash -n "$T/$f"; done
+            python3 -m py_compile "$T/rocprof-summary.py"
+            bad=0
+            for e in $(find "$P/bin" "$P/lib" "$P/libexec/rocprofiler-sdk" -type f ! -path "*/python3*" 2>/dev/null); do
+              head -c 4 "$e" | grep -q ELF || continue
+              if LD_LIBRARY_PATH="$P/lib:/usr/lib/ollama/rocm_v10" ldd "$e" | grep "not found"; then echo "missing for $e"; bad=1; fi
+            done
+            test "$bad" = 0
+            ls "$P/lib" | grep -E "sysdeps|rocprofiler" | head -20
+            "$T/rocprofv3.sh" --kernel-trace --output-format csv -d /tmp/rp -- /bin/true > /tmp/rp.log 2>&1 || true
+            tail -5 /tmp/rp.log
+            if grep -E "error while loading shared libraries|cannot open shared object" /tmp/rp.log; then exit 1; fi
+            rc=0; /bin/ollama dualbuf-rocm-env > /tmp/env.out 2> /tmp/env.err || rc=$?
+            tail -3 /tmp/env.err; cat /tmp/env.out
+            test "$rc" -ne 0 && grep -q "no ROCm card found" /tmp/env.err
+          '
           docker run --rm --entrypoint /bin/sh "$img" -c '
             echo "== /usr/lib/ollama (sizes)"; du -sh /usr/lib/ollama /usr/lib/ollama/*/
             for d in /usr/lib/ollama/rocm*; do
