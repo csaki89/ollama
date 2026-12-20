@@ -493,3 +493,44 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 4. **Egyszeri feltöltés:** a kérés összesítőjében `prompt: N tokens staged in 1 ubatches (... = 1.00 x the uncached experts' ...)` a 3k-s és a hosszabb promptra is (amíg a `the prompt of` sor 1 ubatchet mond); a prefill sebessége (`prompt eval rate`).
 
 (d) **Ellenőrzés helyben:** a forkban `test-expert-cache` (az új ubatch-rész: bő keret: egy 768-as ubatch, `PROMPT_UBATCH=128`: öt, 1 MiB-os keret: 64-esek a „no room” sorral, a prompt logitjai 0 eltéréssel, az egész a `PROMPT_ADAPT=0`-val azonos), `test-moe-trace`, `test-moe-stats`, `test-park-state` zöld; llama-serverrel (Vulkan, granite MoE, `-b 512 -ub 512`) egy 4340 és egy 8681 tokenes prompt egy ubatchben, `1.00 x`; llama-bench `-v` nélkül a cache-, staging-, ubatch- és op profile-sorokkal; a patch-lánc b12177-re alkalmazható, a változott fájlok a forkéval azonosak; `go test ./llm ./discover ./multimodel`. A HIP-oldal (a pool számlálója) csak a CI-ben fordul.
+
+158. **A zónaszabály helyreállítása: minden eszközfoglalás a VRAM-kereten át, egy batch csak nem negatív kerettel indul, a futás közbeni foglalások a keret részei, a prompt egy batch a runnerben (a 156–157 javítása).**
+
+(a) **Mérés (NAS, `cd681d5`, az alkalmazásban, Qwen3.6 MoE, `num_ctx` 16384, NAS-TESTS 20/3):** a llama-bench-es mérés rendben volt (smoke PASS, egy ubatch), az alkalmazás viszont nem. Egy kb. 10,6k tokenes prompt egy ubatchben (`the prompt of 10620 tokens in ubatches of 10752 tokens`, a számítási puffer és a futás közbeni foglalások együtt több GB) `budget -3572 MiB` után `ROCm error: out of memory`-val leállt, az Ollama `runtime OOM detected`, HTTP 500. Stream úton már az első, 2,4k-s batch `budget -249 MiB` után leállt. A 3k-s és a 4096-os prompt is mínuszos kerettel ment át. Minden prompt két batchként jött (2964 = 2448 + 512 + 4), így az expertek kétszer mentek fel.
+
+(b) **Okok:**
+- **Mínuszos kerettel indult a batch.** A zónalépés kiszámolta és kiírta a mínuszos keretet (a mért szabad memória szerint), de semmi nem állította meg; a 157-es prompt-ubatch választás előbb nagy ubatchet választott, és utólag próbált mellé helyet szorítani, ellenőrzés nélkül. Ez sértette az eredeti szabályt: az eszközmemória minden foglalása a zónákon át megy, és ha egy igény nő, a rugalmas rész (az expert cache) enged.
+- **A futás közbeni foglalások nem voltak korlátosak.** A becslést könyveltük, de a HIP pool azon felül is nőhetett, és egy hosszú prompt foglalásait a generálás alatt is megtartotta.
+- **A két batch:** a llama-server hibrid (rekurrens) modellnél kontextus-ellenőrzőpontokat készít, ezért a promptot a vége előtt `4 + n_ubatch` és 4 tokennel, és felhasználói üzenetek elején megtöri (upstream). Az Ollama nem darabol.
+
+(c) **Változás:** patch 003 a fork commitjából (fork `5c4c82aa7`, ottani DECISIONS 79).
+- **Befogadás:** minden batch a számítási puffer foglalása után, de előtte befogadáson megy át. Prompt előtt a poolok gyorsítótára felszabadul, és a keret a mért szabad memóriából frissül (a lefoglalt ubatch még nem foglalt ideiglenes foglalásai nem számítanak szabadnak). Generáláskor a könyvelés szerint megy, 64 batchenként mérve. Nulla alatti keretnél sorrendben: az expert cache enged (egész rétegek), kisebb ubatch jön (újrakönyvelve), a prompt staging-területe szabadul, flex lépések mennek. Ha semmi nem marad, a batch nem fut: hibasor, a `llama_decode` 1-et ad, a llama-server kisebb batch-csel próbálja, végül hibát ad, de leállás nincs. Az ubatch így a zónákból adódik: amennyi a cache, a K/V, a staging-terület, a többi folyamat és a futás közbeni foglalások után marad, ha kell, a cache helyével együtt.
+- **A futás közbeni foglalások a zónákban:**
+  - A HIP poolok a kártyán tartott memóriájukat eszközenként számolják.
+  - A keret a kettő közül a nagyobbat könyveli: amit a poolok tartanak, vagy a lefoglalt ubatch gráfjából számolt becslést (a legnagyobb eszközművelet ideiglenes foglalásai +25%, plusz 256 MiB fix rész a BLAS-handle-ökre és a futtatókörnyezetre, `LLAMA_RT_RESERVE_MIB`).
+  - Ugyanez a pool korlátja: a pool ezen felül nem nő csendben; ha mégis, WARN: `the runtime temporaries go X MiB beyond their booking`.
+  - A poolok gyorsítótára biztonságos ponton szabadul: prompt előtt és a generálás elején, szinkron után, gráfrögzítésen kívül. Így a hely generáláskor a cache-é.
+- **A prompt egy batch:** expert cache mellett a llama-server csak a vége előtti 4 tokennél tör, és ott készít ellenőrzőpontot. A 4 tokenes vég a vegyes úton fut, feltöltés nélkül. Ára: a következő kérés a prompt végéig (−4) állíthatja vissza az állapotot, a korábbi felhasználói üzenetek határára nem; egy beszélgetés folytatásához ez elég. `LLAMA_EXPERT_CACHE_PROMPT_SPLIT=1` visszaadja az upstream töréseket.
+- **App-szintű ellenőrzés:** `tools/dualbuf/app-prompt-check.sh -c <CONTAINER> -m <MODEL>` a NAS hostján. Egy kb. 3k-s és egy kb. 12k-s promptot küld az app runnerének az Ollama API-n át, majd a konténer naplójából ellenőrzi:
+  - minden kérés HTTP 200;
+  - nincs out of memory;
+  - minden prompt-batch nem negatív kerettel indult, és a sor mutatja, mekkora ubatchet engedtek a zónák;
+  - nincs elutasított batch;
+  - minden prompt egy batch;
+  - és megjeleníti a staged összesítőt.
+
+(d) **A NAS-on ellenőrzendő (NAS-TESTS 21):**
+1. **A zónaszabály az appban:** az `app-prompt-check.sh` split és stream úton is `PASS`.
+   - Minden prompt-batchnél: `zones: a batch of N tokens starts with the budget at X MiB: ubatches of U tokens (K), the expert cache C MiB, the staging area S MiB, the runtime temporaries R MiB booked (the pools hold P MiB)[; after ...]`, ahol X ≥ 0.
+   - Ha hely kellett, ugyanez a sor `after the expert cache A -> B MiB, the ubatch ... -> ... tokens, ...`-szal.
+   - Nincs `out of memory`, `ROCm error`, `the batch is not run`.
+   - A `the runtime temporaries go ... beyond their booking` WARN nem jelenik meg.
+2. **Egy batch, egyszeri feltöltés:** promptonként egy admission-sor (a 4 tokenes vég nem nagy batch), és `prompt: N tokens staged in K ubatches (... = K.00 x ...)`, ahol K a zónák által engedett ubatchek száma (a 3k-s promptnál 1).
+3. **App-szintű teszt:** a 3k-s és a 12k-s prompt split és stream úton, a K/V-vel és a cache teljes méretével (a kérések előtt a cache generálással megtelik); a többmodelles zónákkal egy második betöltött modell mellett is.
+
+(e) **Ellenőrzés helyben (csak fordítás és unit tesztek):**
+- A forkban a `test-expert-cache` zöld. A prompt-ubatch részében minden futás nem negatív kerettel indul. 1 MiB-os kerettel a hiányt a lépések pótolják. −8 MiB-os rögzített teszt-kerettel a batch nem fut (`the batch is not run`, a `llama_decode` 1-et ad).
+- `test-moe-trace`, `test-moe-stats`, `test-park-state` zöld.
+- A patch-lánc b12177-re alkalmazható, a változott fájlok a forkéval azonosak.
+- `go test ./llm ./discover ./multimodel` zöld.
+- A HIP-oldal (a pool korlátja és felszabadítása) csak a CI-ben fordul.

@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 905ffca85") {
-		t.Fatal("patch 003: the header does not name the fork commit 905ffca85")
+	if !strings.Contains(header, "dual-buffer 5c4c82aa7") {
+		t.Fatal("patch 003: the header does not name the fork commit 5c4c82aa7")
 	}
 }
 
@@ -924,6 +924,27 @@ func TestDualbufPatchPromptUbatchAndTemporaries(t *testing.T) {
 		"ggml/src/ggml-cuda/ggml-cuda.cu":   {"ggml_cuda_pool_dev_add(device, (int64_t) look_ahead_size);", "ggml_backend_cuda_dev_pool_memory"},
 		"tools/llama-bench/llama-bench.cpp": {`strstr(text, "op_profile:")`, "llama_expert_cache_report(ctx, idx, run);"},
 		"tests/test-expert-cache.cpp":       {"static void test_prompt_ubatch(", "; no room for 768: "},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
+	}
+}
+
+// DECISIONS 158 (fork DECISIONS 79): a batch starts only with the budget at zero or above, the runtime temporaries within
+// their booking, a prompt in one batch in llama-server with the expert cache
+func TestDualbufPatchZonesAdmit(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-context.cpp": {"bool llama_context::zones_admit(uint32_t n_tokens) {", "if (!zones_admit(n_tokens_all)) {",
+			"starts with the budget at %.0f MiB: ubatches of %u tokens", "the batch is not run", `"ggml_backend_dev_pool_limit"`,
+			`"ggml_backend_pool_trim"`, "- (int64_t) zones_vram_margin - rt_pending();"},
+		"ggml/src/ggml-cuda/ggml-cuda.cu": {"ggml_cuda_pool_dev_limit[device].load()", "static size_t ggml_backend_cuda_pool_trim("},
+		"tools/server/server-context.cpp": {"llama_expert_cache_active(ctx_tgt)", "const int checkpoint_offsets[] = {ec_whole ? 4 : 4 + n_ubatch, 4};"},
+		"include/llama.h":                 {"LLAMA_API bool   llama_expert_cache_active(const struct llama_context * ctx);"},
+		"tests/test-expert-cache.cpp":     {`set_env("LLAMA_ZONES_HEADROOM_MIB", "-8");`, "a batch of 600 tokens starts with the budget at "},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {

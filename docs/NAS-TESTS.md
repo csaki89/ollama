@@ -169,3 +169,10 @@ Mint a 19. pont, kézi `HSA_OVERRIDE_GFX_VERSION` nélkül, a modellek blobjáva
 2. **Profil:** `profile.sh -m <Qwen3.6 blob> -n 32 -p 3000`, majd ugyanez `LLAMA_EXPERT_CACHE_EXEC=stream`-mel; vissza a `/tmp/dualbuf-profile` két `op-*.log` és `rocprof-*` kimenete (`op_profile:`, `summary:`, `rocprof-summary` sorok).
 3. **Az alkalmazás:** `LLAMA_OP_PROFILE=gen,prompt` a compose környezetében (mérő mód, utána ki); egy 3k-s, egy 4096 tokenes és egy kb. 12k tokenes prompt split és stream úton. A naplóból: `the prompt of N tokens in ubatches of U tokens (K ubatches; ...)`, `summary: ... prompt: N tokens staged in K ubatches (... = X x the uncached experts' ...)`, `the runtime temporaries: the pools hold`, `op_profile:`; az Ollama `prompt eval rate` és `eval rate` értékei; `out of memory` / `ROCm error` nem lehet.
 4. **Regresszió:** qwen3-coder:30b és gpt-oss:20b sebessége split és stream úton; park/unpark, move, VMM-es K/V (NAS-TESTS 10.).
+
+## 21. A zónaszabály az alkalmazásban (DECISIONS 158) (40 perc)
+A NAS hostján, a repó `tools/dualbuf` mappájából; az app a szokásos compose-zal fut.
+1. **Split út:** az app az alapbeállítással (`LLAMA_EXPERT_CACHE_EXEC` nélkül). Előbb egy rövid kérés 256 token generálással (a cache megtelik), majd `app-prompt-check.sh -c <CONTAINER> -m <Qwen3.6 modellnév>` (alapból `num_ctx` 16384, egy kb. 3k-s és egy kb. 12k-s prompt) → `app-prompt-check: PASS`.
+2. **Stream út:** `LLAMA_EXPERT_CACHE_EXEC=stream` a compose környezetében, újraindítás, ugyanez → `PASS`.
+3. **Többmodelles zónák:** egy második modell betöltve (pl. qwen3-coder:30b, egy rövid kéréssel), majd ugyanez a Qwen3.6-tal → `PASS` (szűk helynél a befogadási sorban `after the expert cache ...` / `the ubatch ... -> ...`).
+4. **Mit küldj vissza:** a szkript kimenetét mindhárom esetben (a `PASS`/`FAIL` sorok, a befogadási, az ubatch- és a staged sorok), és az Ollama `prompt eval rate`-jét.
