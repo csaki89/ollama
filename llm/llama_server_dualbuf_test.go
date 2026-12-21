@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 664ecb550") {
-		t.Fatal("patch 003: the header does not name the fork commit 664ecb550")
+	if !strings.Contains(header, "dual-buffer ccc7abef6") {
+		t.Fatal("patch 003: the header does not name the fork commit ccc7abef6")
 	}
 }
 
@@ -989,25 +989,43 @@ func TestDualbufPatchArenaAdmission(t *testing.T) {
 	}
 }
 
-// DECISIONS 160 (fork DECISIONS 81): the SWA K/V made for the prompt's ubatch, a prompt takes a share of the cache only, the
-// dropped layers restored first, a layer's uploads queued, only the arena pending
+// DECISIONS 160 (fork DECISIONS 81) and 161 (fork 82): the dropped layers restored first, a layer's uploads queued, only the
+// arena pending; one rule for every allocation that follows the ubatch (the memory's part through llama_memory_i, the SWA
+// K/V grown under the booking and trimmed back, the prompt's cache take by the bytes uploaded), the two fixed limits of 160
+// gone, the rule tested on a plain, a SWA and a recurrent memory
 func TestDualbufPatchAgainstBase(t *testing.T) {
 	for file, wants := range map[string][]string{
 		"src/llama-context.cpp": {
-			`getenv("LLAMA_EXPERT_CACHE_PROMPT_SWA")`, "uint32_t llama_context::memory_ubatch_max() const {",
-			`getenv("LLAMA_EXPERT_CACHE_PROMPT_TAKE")`, "return std::max<int64_t>(0, (int64_t) rt_arena - (int64_t) rt_arena_now);",
+			"return std::max<int64_t>(0, (int64_t) rt_arena - (int64_t) rt_arena_now);",
+			"bool llama_context::ub_cost_of(uint32_t n_tokens, ub_cost & c, std::string * op) {",
+			"bool llama_context::ub_mem_grow(uint32_t n_tokens) {", "void llama_context::ub_mem_trim() {",
+			"const int64_t up = n_ub_of(n)*(unc + b) + b;",
 		},
+		"src/llama-memory.h":          {"virtual size_t ubatch_need(uint32_t n_tokens) const { (void) n_tokens; return 0; }"},
+		"src/llama-kv-cache-iswa.cpp": {"size_t llama_kv_cache_iswa::ubatch_need(uint32_t n_tokens) const {", "kv_swa->prune_masked("},
+		"src/llama-memory-hybrid.cpp": {"return mem_attn->ubatch_held() + mem_recr->ubatch_held();"},
 		"src/llama-expert-cache.cpp": {
 			"bool restore_dropped(F lbytes, const std::vector<int> & cur, size_t target, std::vector<int> & nk) {",
 			"ggml_backend_tensor_set_async(dev_backend, nbank[i],", "ggml_backend_tensor_copy_async(dev_backend, dev_backend, &tv_src, &tv_dst);",
 		},
-		"tests/test-expert-cache.cpp": {`set_env("LLAMA_EXPERT_CACHE_PROMPT_TAKE", "0");`, "no cache, fixed part 256 MiB, budget 64 MiB"},
+		"tests/test-expert-cache.cpp": {
+			"no cache, fixed part 256 MiB, budget 64 MiB", "static void test_ubatch_rule(const std::string & dir) {",
+			"{ ARCH_LLAMA,     \"the whole-context K/V\" },", "{ ARCH_ISWA,      \"the K/V with a SWA part\" },",
+			"{ ARCH_RECURRENT, \"the recurrent state and a K/V\" },",
+		},
 	} {
 		hunk := patch003Hunk(t, file)
 		for _, s := range wants {
 			if !strings.Contains(hunk, s) {
 				t.Fatalf("patch 003: %s is missing %q", file, s)
 			}
+		}
+	}
+	// the fixed limits are gone (no env of their own)
+	ctx := patch003Hunk(t, "src/llama-context.cpp")
+	for _, s := range []string{"LLAMA_EXPERT_CACHE_PROMPT_SWA", "LLAMA_EXPERT_CACHE_PROMPT_TAKE", "memory_ubatch_max", "ec_prompt_cache0"} {
+		if strings.Contains(ctx, s) {
+			t.Fatalf("patch 003: %s is still there", s)
 		}
 	}
 }

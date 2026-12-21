@@ -585,3 +585,22 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - `test-expert-cache`: cache nélkül, a fix résszel a keret felett a batch fut, a logitek a referencia szerint; a prompt elvételi korlátja a terv sorában.
 - A 159-es esetek, `test-moe-trace`, `test-moe-stats`, `test-park-state`, `go test ./llm/` zöld.
 - Az SWA-méretezésre és a rétegek visszahozására a tesztmodell nem ad esetet: ezt a NAS-mérés dönti el.
+
+161. **Egy szabály minden ubatch-függő eszközfoglalásra; a 160 két beégetett határa helyett a keret és a feltöltött bájtok.** A 160 két javítása tünetre szabott volt: az SWA K/V 4096 tokenes plafonja csak a gpt-oss esetét zárta le, a 25%-os elvételi korlát pedig egy beégetett arány. A gpt-oss hibája általános: a prompt ubatchének megnövelése nem számolt az ubatch méretére szabott struktúrákkal, ez bármely iSWA-, hibrid vagy más cache-típusú modellnél előjöhet.
+
+(a) **Az ubatch-függő foglalások (fork DECISIONS 82):**
+- a számítási puffer (a gráfból mérve, a figyelem a K/V aktuális méretével);
+- a futás közbeni foglalások arénája (a legnagyobb op korlátja és a fix rész);
+- a memória ubatch-függő része: az iSWA csúszóablakos K/V-je az ablakot és egy ubatchet tart, és a betöltéskor rögzül; a teljes kontextusú K/V-nek nincs ilyen része (a batch növekedését a zónalépés könyveli); a rekurrens állapot `n_seq_max` cella, az ubatchtől független; a hibrid memória a részei összege;
+- a prompt staging-területe (az ubatch méretétől függ, hogy kell-e).
+
+(b) **Egy szabály:** minden memória egy közös interfészen mondja meg az ubatch-függő részét (mennyit tart, mennyit kell hozzáadni egy N tokenes ubatchhez, vagy hogy nem tudja befogadni), és maga növeli vagy állítja vissza. A prompt terve egyetlen függvénnyel számol: számítási puffer + aréna + a memória része + staging, a zónakeretből, ugyanúgy mindhárom memóriafajtára; nincs modell-, architektúra- vagy cache-típusonkénti ág, és egyik résznek sincs külön plafonja. A betöltéskor rögzült SWA K/V az `n_ubatch`-ra készül, mint az upstreamben; egy nagyobb prompt-ubatchhez a terv előbb könyveli (a hely a cache-ből, aztán a flex lépésekből), aztán megnöveli, és csak utána méri a számítási puffert. Generálás közben visszaáll a gyártott méretre, amint a használt cellák engedik (a véglegesen maszkolt cellák közül csak az `n_ubatch`-nyi tartaléknál régebbiek ürülnek, mert az upstream gyűrűje is ennyit hagy meg a szerver visszalépéséhez), és a hely a cache-hez megy. Ami nem nőhet (teljes méretű SWA, megosztott K/V), az a jelöltet kizárja.
+
+(c) **A prompt cache-elvétele a feltöltött bájtokból:** minden ubatch feltölti a nem cache-elt experteket, így egy elvett cache-bájt ubatchenként egyszer és a visszatöltéskor még egyszer megy át a buszon, a nagyobb ubatch viszont kevesebbszer tölti fel a nem cache-elt experteket. Egy jelölt költsége `n_ub*(nem cache-elt + elvett) + elvett`; a legkisebb nyer. A `LLAMA_EXPERT_CACHE_PROMPT_SWA` és a `LLAMA_EXPERT_CACHE_PROMPT_TAKE` megszűnt; a `LLAMA_EXPERT_CACHE_PROMPT_UBATCH` A/B-célú felső határ marad. A 160 többi része (az eldobott rétegek visszahozása, a soros feltöltés, a fix rész egyszeri könyvelése) marad.
+
+(d) **Változás:** patch 003 a fork commitjából (fork `ccc7abef6`, ottani DECISIONS 82). `app-prompt-check.sh`: a `failed to find free space in the KV cache` és a `failed to find a memory slot` is hiba; minden prompt-batch befogadási sorában ott kell lennie a memória részének, és az ubatch nem lehet nagyobb annál, amit a memória befogad; kiírja az SWA K/V növekedésének és visszaállásának sorait.
+
+(e) **Ellenőrzés (helyben, fordítás és unit teszt):**
+- `test-expert-cache` (`TEST_EXPERT_CACHE_ONLY=rule`): ugyanaz a prompt és generálás három MoE-tesztmodellen, ugyanazzal a kóddal és ellenőrzésekkel: teljes kontextusú K/V (`llama`), SWA-részes K/V (`gpt-oss` felépítés), rekurrens állapot és K/V (`lfm2moe` felépítés). Mindháromnál: a prompt egy ubatchben, a memória befogadja, a keret nulla vagy fölötte, nincs túlcsordulás, a prompt logitjai a kikapcsolt cache-es referencia szerint; ami megnőtt, az visszaáll (az SWA-s modellnél egyszer nő és egyszer áll vissza). Szűk kerettel a terv sora mindháromnál tételezi a memória részét.
+- A 159–160-as esetek, `test-moe-trace`, `test-moe-stats`, `test-park-state`, `test-park-hybrid`, `test-park-all`, `test-load-plan`, `go test ./llm/` zöld. A `test-load-once` három ismert, laptop-specifikus hibája ugyanaz, mint a változás előtt.
+- A valódi modellek számai a NAS-mérésre maradnak (NAS-TESTS 24).

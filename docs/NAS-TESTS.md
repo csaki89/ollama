@@ -191,3 +191,11 @@ A bázis a MoE-munka előtti image, ugyanazokkal a mérőszkriptekkel; minden sz
 3. **Kikapcsolt cache (`LLAMA_EXPERT_CACHE=0`):** a bázis kérései 12k-ig lefutnak, nincs `the batch is not run`.
 4. **A második modell:** a NAS-TESTS 22/3; ha a coder megint CPU-n töltődik, küldd az Ollama sorait a betöltés körül: `dualbuf: model placed on its device`, `dualbuf: the placed load does not fit its device, making room`, `dualbuf: making room on the device`, `dualbuf: RAM plan for the load`, és a parkolás vagy leállítás sorait. A coder runnerének soraiból pedig: `auto zones`, `failed to fit`, `llama_kv_cache`.
 5. **NAS-TESTS 22** mindhárom esete továbbra is `PASS`.
+
+## 24. Egy szabály az ubatch-függő foglalásokra (DECISIONS 161) (60 perc)
+A bázis és a kapuk a 23-é: minden szám legalább a bázisé. Mérés a coderen (teljes kontextusú K/V), a gpt-oss-en (iSWA) és a Qwen3.6-on (hibrid).
+1. **Minden modell, minden prompt:** az `app-prompt-check.sh` PASS. A befogadási sorban `the memory's ubatch part M MiB (up to T tokens)`, ahol T legalább az ubatch. Nincs `n_tokens = N > size = M`, `failed to find free space in the KV cache` és `failed to find a memory slot`.
+2. **gpt-oss:** a nagy prompt előtt `ubatch_grow: the SWA K/V A -> B cells for an ubatch of U tokens (X MiB more on the device)`, utána a prompt sora `the prompt of N tokens in ubatches of U tokens`. Egy hosszabb válasz alatt `ubatch_trim: the SWA K/V B -> A cells, back to an ubatch of n tokens (X MiB freed on the device)`; egy rövid válasznál a nagyobb méret a következő promptig maradhat.
+3. **A coder és a Qwen3.6:** nincs `ubatch_grow` sor (a memóriájuknak nincs ubatch-függő része), a befogadási sorban a memória része `0.0 MiB`.
+4. **A cache-elvétel:** a prompt sorában vagy `the expert cache gives B MiB for it: X MiB uploaded for the prompt and the cache's growth back against Y MiB in ubatches of U0 without it` (X < Y), vagy `the expert cache keeps its experts: a larger ubatch would upload more`, vagy egyik sem (a prompt a cache nélkül is elfér). A válasz elején a 23/2 sora (`N layers reallocated ... T ms`).
+5. **Kikapcsolt cache és NAS-TESTS 22:** mint a 23/3 és a 23/5.

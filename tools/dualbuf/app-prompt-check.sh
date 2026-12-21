@@ -67,7 +67,7 @@ done
 sleep 2
 docker logs --since "$since" "$C" > "$O/app.log" 2>&1
 
-PAT="out of memory|ROCm error|runtime OOM|beyond their booking|Load failed|Malloc failed|failed to allocate|n_tokens = [0-9]+ > size = "
+PAT="out of memory|ROCm error|runtime OOM|beyond their booking|Load failed|Malloc failed|failed to allocate|n_tokens = [0-9]+ > size = |failed to find free space in the KV cache|failed to find a memory slot"
 if grep -qiE "$PAT" "$O/app.log"; then
     grep -iE "$PAT" "$O/app.log" | head -8 | cut -c1-300
     bad "out of memory, an allocation beyond the booking or a failed load in the log"
@@ -94,6 +94,17 @@ else
     else
         bad "a prompt batch without the arena of its temporaries in the admission line"
     fi
+    # one rule for the allocations that follow the ubatch (docs/DECISIONS.md 161): the memory takes the batch's ubatch
+    bad_mem=$(grep -o "starts with the budget at [0-9]* MiB: ubatches of [0-9]* tokens .*the memory's ubatch part [0-9.]* MiB (up to [0-9]* tokens)" "$O/app.log" |
+        sed 's/.*ubatches of \([0-9]*\) tokens .*(up to \([0-9]*\) tokens)$/\1 \2/' | awk '$2 < $1' | wc -l)
+    n_mem=$(grep -c "starts with the budget at [0-9]* MiB: .*the memory's ubatch part [0-9.]* MiB (up to [0-9]* tokens)" "$O/app.log")
+    if [ "$n_mem" -lt "$(printf '%s\n' "$adm" | wc -l)" ]; then
+        bad "a prompt batch without the memory's ubatch part in the admission line"
+    elif [ "$bad_mem" -gt 0 ]; then
+        bad "a prompt batch with an ubatch larger than its memory takes"
+    else
+        ok "every prompt batch's ubatch fits its memory (the memory's ubatch part booked with the others)"
+    fi
     n_adm=$(printf '%s\n' "$adm" | wc -l)
     n_req=$(printf '%s\n' $SIZES | wc -l)
     if [ "$n_adm" -le "$n_req" ]; then
@@ -102,7 +113,9 @@ else
         bad "$n_adm prompt batches for $n_req prompts: a prompt was split"
     fi
 fi
-grep -o "the prompt of [0-9]* tokens in ubatches of [0-9]* tokens ([0-9]* ubatches[^)]*)" "$O/app.log" | sed 's/^/  /'
+grep -o "the prompt of [0-9]* tokens in ubatches of [0-9]* tokens (.*" "$O/app.log" | cut -c1-520 | sed 's/^/  /'
+# the memory's ubatch part (a SWA K/V) grown for a prompt and back in the generation
+grep -o "the SWA K/V [0-9]* -> [0-9]* cells.*" "$O/app.log" | cut -c1-200 | head -8 | sed 's/^/  /'
 grep -o "zones_admit: .*after .*" "$O/app.log" | cut -c1-300 | sed 's/^/  /'
 grep -o "prompt: [0-9]* tokens staged in [0-9]* ubatches ([^)]*)" "$O/app.log" | cut -c1-260 | sed 's/^/  /'
 grep -o "zones: a batch of [0-9]* tokens starts with the budget at .*" "$O/app.log" | cut -c1-420 | sed 's/^/  /'
