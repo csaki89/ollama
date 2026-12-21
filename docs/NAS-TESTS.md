@@ -199,3 +199,10 @@ A bázis és a kapuk a 23-é: minden szám legalább a bázisé. Mérés a coder
 3. **A coder és a Qwen3.6:** nincs `ubatch_grow` sor (a memóriájuknak nincs ubatch-függő része), a befogadási sorban a memória része `0.0 MiB`.
 4. **A cache-elvétel:** a prompt sorában vagy `the expert cache gives B MiB for it: X MiB uploaded for the prompt and the cache's growth back against Y MiB in ubatches of U0 without it` (X < Y), vagy `the expert cache keeps its experts: a larger ubatch would upload more`, vagy egyik sem (a prompt a cache nélkül is elfér). A válasz elején a 23/2 sora (`N layers reallocated ... T ms`).
 5. **Kikapcsolt cache és NAS-TESTS 22:** mint a 23/3 és a 23/5.
+
+## 25. A háttérfeltöltés, a margó, a cache elhelyezése (DECISIONS 162) (60 perc)
+A bázis és a kapuk a 23–24-é; a 24 számai maradnak.
+1. **Qwen3.6 válasza nagy prompt után (128 token, 3k/4k/11k prompt):** a gen tok/s legalább a bázisé, az első token ideje a prompt után nem nő. A naplóban a válasz elején `expert cache: the generation's compute buffer is smaller: A -> B MiB ..., N layers reallocated, 0 MiB uploaded, 0 MiB copied on the device, T ms; X MiB uploading in the background (N layers, their experts on the CPU side until done)`, ahol T néhány ms, utána `expert cache: the background upload done: N layers, X MiB in T2 ms, K tokens generated meanwhile`, ahol K > 0. A régi út összehasonlításhoz: `LLAMA_EXPERT_CACHE_BG_UPLOAD=0`.
+2. **Kikapcsolt cache (`LLAMA_EXPERT_CACHE=0`):** a kérések 12k-ig lefutnak; nincs `the batch is not run` és nincs `failed to find free space in the KV cache`. Ahol a flex sáv nem elég, a befogadási sor végén `the margin gives D MiB (of M MiB the fit target keeps free; F MiB free on the device beyond the budget)`; `out of memory` nem lehet.
+3. **A cache elhelyezése:** cache-sel betöltött modellnél nincs `failed to fit params ... tensor_buft_overrides already set by user` és nincs `auto zones: the fit failed`; helyette INFO: `auto zones: expert cache: the experts in host memory, the rest on the devices as given (no fit), the dynamic KV (...)`.
+4. **NAS-TESTS 22** mindhárom esete `PASS`.

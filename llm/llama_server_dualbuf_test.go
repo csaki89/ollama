@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer ccc7abef6") {
-		t.Fatal("patch 003: the header does not name the fork commit ccc7abef6")
+	if !strings.Contains(header, "dual-buffer 27d20e870") {
+		t.Fatal("patch 003: the header does not name the fork commit 27d20e870")
 	}
 }
 
@@ -1026,6 +1026,29 @@ func TestDualbufPatchAgainstBase(t *testing.T) {
 	for _, s := range []string{"LLAMA_EXPERT_CACHE_PROMPT_SWA", "LLAMA_EXPERT_CACHE_PROMPT_TAKE", "memory_ubatch_max", "ec_prompt_cache0"} {
 		if strings.Contains(ctx, s) {
 			t.Fatalf("patch 003: %s is still there", s)
+		}
+	}
+}
+
+// DECISIONS 162 (fork 83): a growth of the expert cache uploads in the background (a layer cached once its uploads are done,
+// the CPU side until then), the admission's last step is the margin, the cache's own placement runs no fit
+func TestDualbufPatchBackgroundRefill(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-expert-cache.cpp": {
+			"void bg_start(std::vector<bg_layer> && jobs) {", "bool bg_poll() {", "LLAMA_EXPERT_CACHE_BG_UPLOAD",
+			"uploading in the background (%zu layers, their experts on the CPU side until done)",
+			"expert cache: the background upload done: %zu layers",
+		},
+		"src/llama-graph.cpp":         {"const bool    all    = ec->full;", "const bool    all    = ecp->full;"},
+		"src/llama-context.cpp":       {"if (ecache && !ecache->released() && ecache->bg_step()) {", "the margin gives %.0f MiB (of %.0f MiB the fit target keeps free"},
+		"common/common.cpp":           {"if (ec_placed && count_overrides_until_null(params.tensor_buft_overrides) == 1) {", "the rest on the devices as given (no fit)"},
+		"tests/test-expert-cache.cpp": {"static void test_bg_upload(const std::string & path) {", "no cache, budget -8 MiB, margin %zu MiB: %s; %s"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
 		}
 	}
 }

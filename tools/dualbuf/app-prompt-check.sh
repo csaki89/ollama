@@ -123,6 +123,11 @@ grep -o "expert cache: a batch needs room.*" "$O/app.log" | cut -c1-260 | head -
 # the cache coming back after a prompt (docs/DECISIONS.md 160): the layers a prompt dropped, nothing else reallocated
 grep -o "expert cache: the generation's compute buffer is smaller.*\|expert cache: generation: the prompt's staging area freed.*" "$O/app.log" | cut -c1-260 | head -6 | sed 's/^/  /'
 grep -o "auto zones: the fit failed.*" "$O/app.log" | head -3 | sed 's/^/  WARN: /'
+grep -o "auto zones: expert cache: .*" "$O/app.log" | head -2 | cut -c1-200 | sed 's/^/  /'
+# the cache's growth after a prompt in the background (docs/DECISIONS.md 162): queued, then done while the answer runs
+grep -o "[0-9]* MiB uploading in the background.*\|expert cache: the background upload done.*" "$O/app.log" | head -8 | cut -c1-200 | sed 's/^/  /'
+# the margin the fit target keeps free, the admission's last step (without the cache)
+grep -o "the margin gives [0-9]* MiB[^)]*)" "$O/app.log" | head -3 | sed 's/^/  /'
 grep -o "the runtime temporaries go [^)]*)" "$O/app.log" | head -3 | sed 's/^/  ERROR: /'
 
 echo "== the request and the log: $O"
