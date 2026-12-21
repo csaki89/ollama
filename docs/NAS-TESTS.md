@@ -183,3 +183,11 @@ A NAS hostján, a repó `tools/dualbuf` mappájából; az app a szokásos compos
 2. **Stream út:** `LLAMA_EXPERT_CACHE_EXEC=stream` a compose környezetében, újraindítás, ugyanez → `PASS`; a két prompt `prompt eval rate`-je a szkript `PASS` soraiban.
 3. **Második modell mellett:** újraindítás után egy rövid kérés a Qwen3.6-nak, majd `app-prompt-check.sh -c <CONTAINER> -m <Qwen3.6 modellnév> -s qwen3-coder:30b` (előbb a coder töltődik be egy rövid kéréssel, és betöltve marad) → `PASS`.
 4. **Mit küldj vissza:** a szkript kimenetét mindhárom esetben, és ha FAIL: a második modell indulásának sorait (`fit`, `auto zones`, `dynamic KV`, `llama_kv_cache`), valamint a `zones:` és az `expert cache:` sorokat a hiba előtt.
+
+## 23. A bázishoz mért kapuk (DECISIONS 160) (60 perc)
+A bázis a MoE-munka előtti image, ugyanazokkal a mérőszkriptekkel; minden szám legalább a bázisé.
+1. **gpt-oss prefill (split és stream):** a rövid és a hosszú prompt tok/s-a. A naplóban a prompt sorai `the prompt of N tokens in ubatches of U tokens`, U legfeljebb 4096 (az SWA K/V mérete). Nincs `n_tokens = N > size = M` sor, és nincs `retrying with smaller batch`.
+2. **Qwen3.6 válasza nagy prompt után:** a gen tok/s egy 3k–11k-s prompt utáni válaszban. A naplóban a prompt előtt legfeljebb `expert cache: a batch needs room ... dropped whole` a cache kb. negyedéig. A válasz elején `expert cache: the generation's compute buffer is smaller: A -> B MiB ..., N layers reallocated, X MiB uploaded, 0 MiB copied on the device, T ms`, ahol N annyi, ahány réteget a prompt eldobott, és T jóval egy másodperc alatt.
+3. **Kikapcsolt cache (`LLAMA_EXPERT_CACHE=0`):** a bázis kérései 12k-ig lefutnak, nincs `the batch is not run`.
+4. **A második modell:** a NAS-TESTS 22/3; ha a coder megint CPU-n töltődik, küldd az Ollama sorait a betöltés körül: `dualbuf: model placed on its device`, `dualbuf: the placed load does not fit its device, making room`, `dualbuf: making room on the device`, `dualbuf: RAM plan for the load`, és a parkolás vagy leállítás sorait. A coder runnerének soraiból pedig: `auto zones`, `failed to fit`, `llama_kv_cache`.
+5. **NAS-TESTS 22** mindhárom esete továbbra is `PASS`.

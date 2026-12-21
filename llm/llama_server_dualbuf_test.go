@@ -703,8 +703,8 @@ func TestDualbufPatchParkWholeRunner(t *testing.T) {
 	if i := strings.Index(header, "\ndiff --git"); i > 0 {
 		header = header[:i]
 	}
-	if !strings.Contains(header, "dual-buffer 2929f4c59") {
-		t.Fatal("patch 003: the header does not name the fork commit 2929f4c59")
+	if !strings.Contains(header, "dual-buffer 664ecb550") {
+		t.Fatal("patch 003: the header does not name the fork commit 664ecb550")
 	}
 }
 
@@ -986,6 +986,29 @@ func TestDualbufPatchArenaAdmission(t *testing.T) {
 	// the pool's limit that only logged is gone
 	if strings.Contains(patch003Hunk(t, "ggml/src/ggml-cuda/ggml-cuda.cu"), "+    if (strcmp(name, \"ggml_backend_dev_pool_limit\") == 0) {") {
 		t.Fatal("patch 003: the pool limit proc is still there")
+	}
+}
+
+// DECISIONS 160 (fork DECISIONS 81): the SWA K/V made for the prompt's ubatch, a prompt takes a share of the cache only, the
+// dropped layers restored first, a layer's uploads queued, only the arena pending
+func TestDualbufPatchAgainstBase(t *testing.T) {
+	for file, wants := range map[string][]string{
+		"src/llama-context.cpp": {
+			`getenv("LLAMA_EXPERT_CACHE_PROMPT_SWA")`, "uint32_t llama_context::memory_ubatch_max() const {",
+			`getenv("LLAMA_EXPERT_CACHE_PROMPT_TAKE")`, "return std::max<int64_t>(0, (int64_t) rt_arena - (int64_t) rt_arena_now);",
+		},
+		"src/llama-expert-cache.cpp": {
+			"bool restore_dropped(F lbytes, const std::vector<int> & cur, size_t target, std::vector<int> & nk) {",
+			"ggml_backend_tensor_set_async(dev_backend, nbank[i],", "ggml_backend_tensor_copy_async(dev_backend, dev_backend, &tv_src, &tv_dst);",
+		},
+		"tests/test-expert-cache.cpp": {`set_env("LLAMA_EXPERT_CACHE_PROMPT_TAKE", "0");`, "no cache, fixed part 256 MiB, budget 64 MiB"},
+	} {
+		hunk := patch003Hunk(t, file)
+		for _, s := range wants {
+			if !strings.Contains(hunk, s) {
+				t.Fatalf("patch 003: %s is missing %q", file, s)
+			}
+		}
 	}
 }
 

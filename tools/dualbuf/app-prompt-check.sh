@@ -67,7 +67,7 @@ done
 sleep 2
 docker logs --since "$since" "$C" > "$O/app.log" 2>&1
 
-PAT="out of memory|ROCm error|runtime OOM|beyond their booking|Load failed|Malloc failed|failed to allocate"
+PAT="out of memory|ROCm error|runtime OOM|beyond their booking|Load failed|Malloc failed|failed to allocate|n_tokens = [0-9]+ > size = "
 if grep -qiE "$PAT" "$O/app.log"; then
     grep -iE "$PAT" "$O/app.log" | head -8 | cut -c1-300
     bad "out of memory, an allocation beyond the booking or a failed load in the log"
@@ -106,7 +106,9 @@ grep -o "the prompt of [0-9]* tokens in ubatches of [0-9]* tokens ([0-9]* ubatch
 grep -o "zones_admit: .*after .*" "$O/app.log" | cut -c1-300 | sed 's/^/  /'
 grep -o "prompt: [0-9]* tokens staged in [0-9]* ubatches ([^)]*)" "$O/app.log" | cut -c1-260 | sed 's/^/  /'
 grep -o "zones: a batch of [0-9]* tokens starts with the budget at .*" "$O/app.log" | cut -c1-420 | sed 's/^/  /'
-grep -o "expert cache: a batch needs room[^,]*, [^,]*, [^,]*" "$O/app.log" | head -5 | sed 's/^/  /'
+grep -o "expert cache: a batch needs room.*" "$O/app.log" | cut -c1-260 | head -5 | sed 's/^/  /'
+# the cache coming back after a prompt (docs/DECISIONS.md 160): the layers a prompt dropped, nothing else reallocated
+grep -o "expert cache: the generation's compute buffer is smaller.*\|expert cache: generation: the prompt's staging area freed.*" "$O/app.log" | cut -c1-260 | head -6 | sed 's/^/  /'
 grep -o "auto zones: the fit failed.*" "$O/app.log" | head -3 | sed 's/^/  WARN: /'
 grep -o "the runtime temporaries go [^)]*)" "$O/app.log" | head -3 | sed 's/^/  ERROR: /'
 

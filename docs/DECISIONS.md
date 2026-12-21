@@ -562,3 +562,26 @@ Formátum: döntés, indok. Az önálló munka alatt hozott döntések; a felder
 - `test-expert-cache`, szimulált pool (`LLAMA_RT_TEST_KIB_PER_TOKEN`): a befogadási sor a könyvelést és az ubatch korlátjánál nem kisebb arénát mutatja; nagy korlátnál kisebb az ubatch (a logitek a referencia szerint); ha semmi nem fér, a batch nem fut.
 - `test-moe-trace`, `test-moe-stats`, `test-park-state`, `go test ./llm/ ./discover/ ./multimodel/...` zöld.
 - A HIP-oldal (korlát, aréna) csak a CI-ben fordul; a NAS-mérés dönt.
+
+160. **A bázishoz mért javítások (a 159 után): gpt-oss prefill, a válasz egy nagy prompt után, kikapcsolt cache.** Mostantól minden változtatás a MoE-munka előtti bázishoz mérődik; alapértelmezésben csak az maradhat, ami egyik mért modellen sem rosszabb nála.
+
+(a) **Mérés (NAS, `6e50f4c`):** a NAS-TESTS 22 mindhárom esete PASS, a VRAM-hiány megszűnt. A bázis alatt maradt: a gpt-oss prefillje (rövid és hosszú prompton, split és stream úton); a Qwen3.6 válasza egy nagy prompt után; kikapcsolt cache-sel minden kérés elutasítva (`zones: no room for a batch of 8 tokens ... the expert cache empty`). Megfigyelés: a második modell a Qwen3.6 mellett sikertelen illesztéssel szinte teljesen CPU-n töltődött.
+
+(b) **Okok (fork DECISIONS 81):**
+- **gpt-oss:** az iSWA cache csúszóablakos része a létrehozáskor `n_swa + n_ubatch` cellára méreteződik. A prompt nagyobb ubatche nem fér bele (`n_tokens = N > size = M`), a batch elbukik, a llama-server felezve újrapróbálja, így a prompt sok kis batchben fut, és mindegyik újra feltölti a nem cache-elt experteket. A többi mért modellnek nincs SWA-ja, ezért csak a gpt-oss esett vissza.
+- **A válasz egy nagy prompt után:** a prompt ubatch-terve a teljes cache-t elvehetőnek számolta (a cache majdnem nullára zsugorodott). A visszanövés érték szerint minden rétegnek adott réseket: minden réteg újrafoglalva, a megtartott tartalom a kártyán másolva, és minden expert feltöltése és másolása szinkron várt (promptonként közel egy másodperc, a válasz idejében).
+- **Kikapcsolt cache:** a futás közbeni foglalások fix része (BLAS-kezelők, futtatókörnyezet) a mérésből mindig „még nem foglalt”-ként vonódott le, pedig a futtatókörnyezet már tartja, és a mérés látja. A keret ettől ment nulla alá; cache nélkül nem volt mit leadni.
+- **A második modell:** a koordinátor a kért modellnek a lista első eszközét adja (a foglaltság futó kérés, nem betöltött modell). A betöltés előtti helycsinálás (a tétlen modell parkolása vagy leállítása) akkor indul, ha a modell becsült mérete nem fér a kártya szabad memóriájának 80%-ába, és a kártyát nem parkolt modell tartja. A naplóban nincs nyoma, hogy ez lefutott; az okhoz a betöltés Ollama-oldali sorai kellenek (NAS-TESTS 23).
+
+(c) **Változás:** patch 003 a fork commitjából (fork `664ecb550`, ottani DECISIONS 81).
+- Expert cache mellett az SWA K/V legfeljebb 4096 tokenes prompt-ubatchre készül (`LLAMA_EXPERT_CACHE_PROMPT_SWA`), és a prompt ubatche nem nagyobb, mint amit a memória befogad.
+- Egy prompt az ubatchéhez a cache legfeljebb 25%-át veszi el (`LLAMA_EXPERT_CACHE_PROMPT_TAKE`).
+- A következő növekedés először az egész rétegként eldobott rétegeket hozza vissza, a korábbi résszámukkal; a többi réteget nem foglalja újra.
+- Egy réteg feltöltései és másolásai a kártya sorába kerülnek, rétegenként egy várakozással.
+- A mérésből csak a még le nem foglalt aréna vonódik le.
+- `app-prompt-check.sh`: a `n_tokens = N > size = M` sor hiba; kiírja a cache visszanövésének sorait.
+
+(d) **Ellenőrzés (helyben, fordítás és unit teszt):**
+- `test-expert-cache`: cache nélkül, a fix résszel a keret felett a batch fut, a logitek a referencia szerint; a prompt elvételi korlátja a terv sorában.
+- A 159-es esetek, `test-moe-trace`, `test-moe-stats`, `test-park-state`, `go test ./llm/` zöld.
+- Az SWA-méretezésre és a rétegek visszahozására a tesztmodell nem ad esetet: ezt a NAS-mérés dönti el.
